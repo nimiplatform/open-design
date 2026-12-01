@@ -1,3 +1,4 @@
+import { generateNimiProjectMedia } from './nimi.js';
 import { readMotionExportSpec, assertMotionExport } from '../artifacts/motion-delivery.js';
 import { injectMotionSourcePlayer, isMotionVideoComposition, markMotionFrameRender, MOTION_TIMELINE_CHECK_SCRIPT } from '@open-design/contracts/runtime/motion-source-player';
 // Media-generation dispatcher. The unifying contract is:
@@ -356,6 +357,7 @@ export async function generateMedia(args: {
   compositionDir?: string; image?: string; images?: string[]; onProgress?: ProgressFn; requestInit?: MediaRequestInit;
   desktopFrameRenderer?: DesktopFrameRenderer | null;
   workspaceId?: string;
+  signal?: AbortSignal;
   onProviderRequestSettled?: (summary: ImageGenerationRequestSummary & { providerId: string }) => void;
   /**
    * Called once with the EXACT provider bytes that were just written, while
@@ -418,6 +420,9 @@ export async function generateMedia(args: {
     throw new Error(
       `unsupported audioKind: ${audioKind}. Allowed: music | speech | sfx.`,
     );
+  }
+  if (model !== 'hyperframes-html') {
+    return generateNimiProjectMedia(args, args.signal ?? new AbortController().signal);
   }
   // Arbitrary fal.ai model paths (e.g. "fal-ai/flux/dev") bypass the
   // catalog so users can reach any model on fal without waiting for a

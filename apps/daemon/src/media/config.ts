@@ -43,7 +43,7 @@ import { expandHomePrefix } from '../home-expansion.js';
 import { resolveXAIBearer } from '../integrations/xai-credentials.js';
 import { isSandboxModeEnabled } from '../sandbox-mode.js';
 
-const PROVIDER_IDS = MEDIA_PROVIDERS.map((p) => p.id);
+const PROVIDER_IDS = MEDIA_PROVIDERS.filter(p => p.credentialsRequired !== false).map(p => p.id);
 type ProviderEntry = { apiKey?: string; baseUrl?: string; model?: string };
 type ProviderMap = Record<string, ProviderEntry>;
 type ModelAliasMap = Record<string, string>;

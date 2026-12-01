@@ -45,7 +45,7 @@ export interface FinalizeProjectState {
   status: FinalizeStatus;
   error: FinalizeError | null;
   result: FinalizeAnthropicResponse | null;
-  trigger: (req: FinalizeAnthropicRequest) => Promise<FinalizeAnthropicResponse | null>;
+  trigger: (req: Pick<FinalizeAnthropicRequest, 'maxTokens'>) => Promise<FinalizeAnthropicResponse | null>;
   cancel: () => void;
 }
 
@@ -76,7 +76,7 @@ export function useFinalizeProject(
   }, []);
 
   const trigger = useCallback(
-    async (req: FinalizeAnthropicRequest): Promise<FinalizeAnthropicResponse | null> => {
+    async (req: Pick<FinalizeAnthropicRequest, 'maxTokens'>): Promise<FinalizeAnthropicResponse | null> => {
       // Cancel any in-flight call before starting a new one so a
       // double-clicked button doesn't pile up two daemon requests.
       abortRef.current?.abort();
@@ -99,21 +99,16 @@ export function useFinalizeProject(
       // setStatus('idle') while the second request is still pending,
       // clearing the spinner and re-enabling the buttons mid-flight.
       const isCurrent = () => abortRef.current === controller;
-      const protocol =
-        typeof req.protocol === 'string' && FINALIZE_PROTOCOLS.has(req.protocol)
-          ? req.protocol
-          : 'anthropic';
-
       try {
         const resp = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/finalize/${protocol}`,
+          `/api/projects/${encodeURIComponent(projectId)}/finalize/nimi`,
           {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}),
             },
-            body: JSON.stringify(req),
+            body: JSON.stringify({ maxTokens: req.maxTokens }),
             signal: controller.signal,
           },
         );

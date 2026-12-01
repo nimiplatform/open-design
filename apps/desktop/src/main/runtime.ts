@@ -368,8 +368,7 @@ type DesktopBrowserStorageType =
   | "indexdb"
   | "localstorage"
   | "serviceworkers"
-  | "shadercache"
-  | "websql";
+  | "shadercache";
 
 export type DesktopClickInput = {
   selector: string;
@@ -406,6 +405,9 @@ export type DesktopRuntime = {
 };
 
 export type DesktopRuntimeOptions = {
+  bindMainWindow?: (window: BrowserWindow) => void;
+  mainWindowChrome?: Pick<Electron.BrowserWindowConstructorOptions, 'frame' | 'titleBarStyle' | 'titleBarOverlay'>;
+  workspaceFetch?: typeof fetch;
   telemetryContext?: { app_session_id: string; launch_attempt_id: string | null; app_version: string | null };
   // Per-process secret shared with the daemon at startup (over its
   // sidecar IPC) so the main process can mint HMAC tokens for the
@@ -2107,6 +2109,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
         return { ok: false, reason: "picker returned an empty path" };
       }
       return await pickAndImportFolder({
+        ...(options.workspaceFetch ? { fetchImpl: options.workspaceFetch } : {}),
         apiBaseUrl,
         baseDir,
         desktopAuthSecret: options.desktopAuthSecret,
@@ -2204,7 +2207,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     if (!apiBaseUrl) {
       return "open-path: daemon API URL not available";
     }
-    const resolved = await fetchResolvedProjectDir(apiBaseUrl, projectId);
+    const resolved = await fetchResolvedProjectDir(apiBaseUrl, projectId, options.workspaceFetch);
     if (!resolved.ok) return `open-path: ${resolved.reason}`;
     const allowed = isOpenPathAllowedForProject(resolved.context);
     if (!allowed.ok) return `open-path: ${allowed.reason}`;
@@ -2267,6 +2270,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     title: windowTitle,
     autoHideMenuBar: true,
     ...MAC_WINDOW_CHROME,
+    ...options.mainWindowChrome,
     webPreferences: {
       additionalArguments: [...(osLocaleAdditionalArguments(options.osLocale) ?? []), ...(inputTelemetryEnabled ? ['--od-input-telemetry'] : [])],
       backgroundThrottling: false,
@@ -2278,6 +2282,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     },
     width: 1280,
   });
+  options.bindMainWindow?.(window);
   const disposeDisplayRefresh = attachDisplayRefresh({
     platform: process.platform,
     screen,
@@ -2556,7 +2561,6 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
         "indexdb",
         "localstorage",
         "shadercache",
-        "websql",
         "serviceworkers",
       );
     }

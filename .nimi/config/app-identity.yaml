@@ -1,0 +1,8 @@
+app_id: io.github.nimiplatform.open-design
+display_name: OpenDesign
+version: 0.27.3-nimi.3
+npm_package_name: open-design
+cargo_package_name: open-design-shell
+native_bundle_identifier: ai.nimi.apps.io.github.nimiplatform.open-design
+package_author: Open Design contributors and Nimi adaptation contributors
+identity_role: scaffold-generated-authoring-input

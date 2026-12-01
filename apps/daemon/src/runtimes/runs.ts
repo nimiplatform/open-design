@@ -2497,6 +2497,7 @@ export function createChatRunService({
   const cancel = async (run, origin = 'unknown') => {
     if (TERMINAL_RUN_STATUSES.has(run.status)) return statusBody(run);
     run.cancelRequested = true;
+    run.nimiTask?.abort();
     run.cancelOrigin = origin;
     run.updatedAt = Date.now();
     if (origin === 'user_stop') observeDiagnosticLifecycle(run, 'user_cancel', run.updatedAt);

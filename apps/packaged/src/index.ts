@@ -36,7 +36,7 @@ import {
 } from "@open-design/desktop/main";
 import { releaseChannelFromNamespace, releaseChannelFromVersion } from "@open-design/release";
 import { join } from "node:path";
-import { app, dialog } from "electron";
+import { app, dialog, protocol } from "electron";
 
 import { readPackagedConfig } from "./config.js";
 import {
@@ -80,11 +80,13 @@ import {
   watchUserDesktopIntent,
 } from "./managed-headless.js";
 import { findPackagedDeeplinkArg, launchPackagedPayloadDesktop } from "./payload-desktop-launch.js";
-import { packagedEntryUrl, registerOdProtocol } from "./protocol.js";
+import { OD_PROTOCOL_REGISTRATION, packagedEntryUrl, registerOdProtocol } from "./protocol.js";
 import { resolvePackagedElectronNodeCommand, startPackagedSidecars } from "./sidecars.js";
 import { classifyStartupFailure, reportLaunchEvent, reportStartupFailure, resolveStartupDistinctId } from "./startup-telemetry.js";
 import { resolvePackagedWindowTitle } from "./window-title.js";
 import { syncWindowsUninstallDisplayVersion } from "./windows-lifecycle.js";
+
+protocol.registerSchemesAsPrivileged([OD_PROTOCOL_REGISTRATION]);
 
 let packagedLogger: PackagedDesktopLogger | null = null;
 let packagedStartupTiming: StartupTiming | null = null;

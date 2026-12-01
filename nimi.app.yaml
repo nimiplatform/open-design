@@ -1,0 +1,199 @@
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.open-design
+public_slug: open-design
+display_name: OpenDesign
+version: 0.27.3-nimi.3
+app_access:
+  - runtime.consume
+  - integration.provide
+  - integration.consume
+capability_contract_refs:
+  - text.generate
+  - image.generate
+  - video.generate
+  - audio.synthesize
+  - audio.sound_effect.generate
+  - music.generate
+required_standardized_feature_refs: []
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:1476
+    host_source_directory: apps/packaged/src
+  web:
+    command: pnpm run dev:web-renderer
+    origin: https://open-design.localhost:4496
+    redirect_uri: https://open-design.localhost:4496/
+    client_id: io.github.nimiplatform.open-design.web.dev
+    local:
+      origin: https://open-design-local.localhost:4497
+      redirect_uri: https://open-design-local.localhost:4497/
+      client_id: io.github.nimiplatform.open-design.web.dev
+storage_policy:
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: "%APPDATA%/OpenDesign Nimi/workspaces/<workspace-id>/"
+      purpose: Projects, SQLite databases, chat history and generated files on Windows
+      expected_size_band: Megabytes to multiple gigabytes depending on project media
+    - path_pattern: ~/Library/Application Support/OpenDesign Nimi/workspaces/<workspace-id>/
+      purpose: Project files and databases on macOS
+      expected_size_band: Megabytes to multiple gigabytes depending on project media
+    - path_pattern: User-selected project and export folders
+      purpose: Imported workspaces and files saved by the user
+      expected_size_band: Varies with project size and export format
+metadata:
+  author: Open Design contributors and Nimi adaptation contributors
+  summary: Create interactive prototypes, slide decks and media, then refine and export them from the same project.
+  homepage_url: https://github.com/nimiplatform/open-design
+  support_url: https://github.com/nimiplatform/open-design/issues
+  icon: assets/storefront/icon.png
+  release_notes: NIMI_RELEASE_NOTES.md
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: creative-studio
+    secondary_genres: []
+    tag_ids:
+      - creativity
+      - editing
+      - local-first
+    brand:
+      accent_color: "#254846"
+      surface_tone: dark
+    locales:
+      en:
+        display_name: OpenDesign
+        tagline: Turn a design brief into an editable project.
+        summary: Describe an idea, refine it in conversation and preview the files alongside your brief.
+        highlights:
+          - id: design
+            title: Create from a brief
+            description: Confirm a direction and the design assistant can write the result into your project.
+            showcase_id: workspace
+          - id: export
+            title: Take the design with you
+            description: Preview a page and export a standalone HTML file to open again in a browser.
+            showcase_id: export
+          - id: slides
+            title: Design a slide deck
+            description: Create slides from a bundled design template and review each page in the project.
+            showcase_id: slides
+      zh:
+        display_name: OpenDesign
+        tagline: 从一段设计简报，做到一份可编辑的作品。
+        summary: 用对话确认设计方向，在同一个项目里修改文件、预览效果并导出作品。
+        highlights:
+          - id: design
+            title: 按简报创作
+            description: 确认方向后，设计助手可把作品写成项目文件。
+            showcase_id: workspace
+          - id: export
+            title: 带走设计文件
+            description: 预览页面并导出独立 HTML 文件，在浏览器中再次打开。
+            showcase_id: export
+          - id: slides
+            title: 从模板制作幻灯片
+            description: 选择内置模板，在项目中生成幻灯片并逐页预览。
+            showcase_id: slides
+    media:
+      capsule_wide:
+        default: assets/storefront/capsule-wide.webp
+        alt:
+          en: OpenDesign and a Chinese exhibition invitation
+          zh: OpenDesign 与中文展览邀请函
+      hero_banner:
+        default: assets/storefront/hero-banner.webp
+        focal_point:
+          x: 0.73
+          y: 0.48
+        alt:
+          en: An exhibition invitation made in OpenDesign
+          zh: 用 OpenDesign 制作的展览邀请函
+      showcase:
+        - id: workspace
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          title:
+            en: Design and preview
+            zh: 对话与预览
+          caption:
+            en: A Chinese invitation generated in a supervised Windows workspace. The project preview shows the time and venue from the brief.
+            zh: 在 Windows 工作台中实际生成的邀请函，预览中保留了简报指定的时间与地点。
+          alt:
+            en: Conversation and invitation preview side by side
+            zh: 设计对话与邀请函预览并排显示
+          default: assets/storefront/workspace.webp
+        - id: export
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          title:
+            en: Export a finished page
+            zh: 导出完成的页面
+          caption:
+            en: The project export menu offers a standalone HTML copy of the invitation.
+            zh: 打开项目的导出菜单，可以将邀请函另存为独立 HTML 文件。
+          alt:
+            en: The export menu beside the invitation
+            zh: 邀请函旁展开的导出菜单
+          default: assets/storefront/export.webp
+        - id: slides
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          title:
+            en: Review the deck
+            zh: 逐页查看幻灯片
+          caption:
+            en: A three-page presentation generated from the Simple Deck template in the desktop app.
+            zh: 桌面 App 使用 Simple Deck 模板实际生成的三页中文幻灯片。
+          alt:
+            en: Three page thumbnails beside the selected slide in OpenDesign
+            zh: OpenDesign 中并排显示三页缩略图和当前幻灯片
+          default: assets/storefront/slides.webp
+safety_profile:
+  intended_audience: general
+  content_descriptors:
+    - unmoderated-shared-content
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: publishable
+        publication_control: user-confirmed
+        in_product_notice: absent
+        export_visible_marking: absent
+        machine_readable_marking: absent
+      - modality: image
+        exposure: publishable
+        publication_control: user-confirmed
+        in_product_notice: absent
+        export_visible_marking: absent
+        machine_readable_marking: absent
+      - modality: audio
+        exposure: publishable
+        publication_control: user-confirmed
+        in_product_notice: absent
+        export_visible_marking: absent
+        machine_readable_marking: absent
+      - modality: video
+        exposure: publishable
+        publication_control: user-confirmed
+        in_product_notice: absent
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: true
+    telemetry:
+      - usage-analytics
+      - crash-diagnostics
+    third_party_account: optional
+    user_content_sharing: public
+    commercial_features:
+      - subscription
+    sensitive_data_categories: []
+  high_impact_decision_uses: []

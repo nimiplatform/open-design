@@ -106,3 +106,20 @@ deploy/agent-bins/
 # Python bytecode from workflow helper self-checks / local compile.
 __pycache__/
 *.py[cod]
+
+/.nimi/local/
+
+/dist-nimi/
+/dist-web/
+/dist-electron/
+/dist-electron-package/
+/dist-renderer/
+/dist/
+/nimi-web-*.zip
+
+# App Tools projects this skill into the repository during adoption.
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/nimi-app-lifecycle/

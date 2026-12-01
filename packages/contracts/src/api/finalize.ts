@@ -73,8 +73,8 @@ export interface FinalizeProviderResponse {
   designMdPath: string;
   bytesWritten: number;
   model: string;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
   artifact: FinalizeArtifactRef | null;
   transcriptMessageCount: number;
   designSystemId: string | null;

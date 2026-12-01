@@ -1,8 +1,8 @@
 {
   "name": "open-design",
-  "version": "0.27.3",
+  "version": "0.27.3-nimi.3",
   "private": true,
-  "packageManager": "pnpm@10.33.2",
+  "packageManager": "pnpm@10.34.7",
   "type": "module",
   "description": "Local-first design product: detects your installed code-agent CLI, runs design skills + design systems, streams artifacts into a sandboxed preview.",
   "license": "Apache-2.0",
@@ -10,7 +10,7 @@
     "od": "./apps/daemon/bin/od.mjs"
   },
   "scripts": {
-    "postinstall": "node ./scripts/postinstall.mjs",
+    "postinstall": "node ./scripts/postinstall.mjs && install-electron --no",
     "bootstrap": "node ./scripts/postinstall.mjs",
     "tools-dev": "pnpm exec tools-dev",
     "tools-pack": "pnpm exec tools-pack",
@@ -25,7 +25,21 @@
     "seed:test-projects": "node --experimental-strip-types scripts/seed-test-projects.ts",
     "seed:curated-design-skills": "node --experimental-strip-types scripts/seed-curated-design-skills.ts",
     "backfill:failed-runs": "node --experimental-strip-types scripts/backfill-failed-runs-with-artifacts.ts",
-    "typecheck": "pnpm -r --workspace-concurrency=4 --if-present run typecheck && tsc -p scripts/tsconfig.json --noEmit"
+    "typecheck": "pnpm -r --workspace-concurrency=4 --if-present run typecheck && tsc -p scripts/tsconfig.json --noEmit",
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "dev:renderer": "pnpm --filter @open-design/web exec next dev --hostname 127.0.0.1 --port 1476",
+    "dev:web": "nimi-app dev --platform web",
+    "dev:web-renderer": "vite --config vite.web.config.ts --mode web",
+    "build:web:release": "vite build --config vite.web.config.ts --mode web-release",
+    "build:electron": "pnpm --filter @open-design/desktop build && pnpm --filter @open-design/daemon build && node --experimental-strip-types scripts/build-nimi-host.ts",
+    "build:electron:windows": "pnpm run build:electron:production",
+    "build:electron:macos": "pnpm run build:electron:production",
+    "test:app": "pnpm --filter @open-design/daemon test --run tests/project-file-versions.test.ts tests/project-file-range.test.ts tests/routes/projects.test.ts tests/nimi-design.test.ts",
+    "dev:electron": "nimi-app dev --shell electron",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack",
+    "build:electron:production": "pnpm run build:electron && vite build --config vite.desktop.config.ts && node scripts/package-electron-production.mjs"
   },
   "devDependencies": {
     "@open-design/components": "workspace:*",
@@ -37,39 +51,33 @@
     "@types/node": "20.19.39",
     "@typescript/native": "npm:typescript@7.0.2",
     "tsx": "4.22.3",
-    "yaml": "2.9.0"
+    "yaml": "2.9.0",
+    "electron": "45.4.1",
+    "vite": "8.3.8",
+    "@vitejs/plugin-react": "6.2.1",
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "esbuild": "0.28.2",
+    "@nimiplatform/app-tools": "0.16.0-rc.27.open-design.1",
+    "@nimiplatform/nimi-coding": "0.7.1",
+    "@electron/packager": "20.3.0",
+    "pngjs": "7.0.0"
   },
   "engines": {
     "node": "~24",
     "pnpm": ">=10.33.2 <11"
   },
-  "pnpm": {
-    "overrides": {
-      "brace-expansion": "5.0.9",
-      "devalue": "5.8.1",
-      "fast-uri": "3.1.5",
-      "hono": "4.12.34",
-      "ip-address": "10.3.1",
-      "postcss": "8.5.15",
-      "protobufjs": "8.4.0",
-      "qs": "6.15.2",
-      "tar": "7.5.22",
-      "tmp": "0.2.7",
-      "undici@^6": "6.28.0",
-      "undici@^7": "7.29.0",
-      "yaml": "2.9.0"
-    },
-    "onlyBuiltDependencies": [
-      "better-sqlite3",
-      "core-js",
-      "electron",
-      "electron-winstaller",
-      "esbuild",
-      "protobufjs",
-      "sharp"
-    ],
-    "ignoredBuiltDependencies": [
-      "onnxruntime-node"
-    ]
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.1",
+    "@nimiplatform/kit": "0.24.0-rc.27.open-design.1",
+    "@open-design/desktop": "workspace:*"
+  },
+  "main": "dist-electron/main.js",
+  "author": "Open Design contributors and Nimi adaptation contributors",
+  "optionalDependencies": {
+    "node-win-x64": "24.22.3",
+    "node-bin-darwin-arm64": "24.22.3"
   }
 }

@@ -14,11 +14,11 @@
  * future surfaces (sidebar, log export, etc.) without coupling to
  * AssistantMessage's render shape.
  */
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { VisuallyHidden } from '@open-design/components';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
-import { projectFileUrl } from '../providers/registry';
+import { fetchProjectPreviewBaseHref, projectFileUrl } from '../providers/registry';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { workspaceResourceUrl } from '../collab/workspace-identity';
 import { artifactKind, type ArtifactKind } from '../runtime/chat/format';
@@ -581,7 +581,16 @@ function ArtifactCard({
   const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
   const src = projectFileUrl(projectId, item.name, workspaceContext);
   const coverUrl = item.coverUrl ? workspaceResourceUrl(item.coverUrl, workspaceContext) : undefined;
-  const liveUrl = artifactCardLiveUrl(src, item.revision);
+  const [preview, setPreview] = useState<{ source: string; url: string } | null>(null);
+  useEffect(() => {
+    if (item.kind !== 'html') return;
+    let current = true;
+    void fetchProjectPreviewBaseHref(projectId, item.name, workspaceContext).then(scope => {
+      if (current && scope) setPreview({ source: src, url: new URL(encodeURIComponent(item.name.split('/').pop()!), scope.href).href });
+    });
+    return () => { current = false; };
+  }, [projectId, item.name, item.kind, src, workspaceContext]);
+  const liveUrl = artifactCardLiveUrl(item.kind === 'html' ? (preview?.source === src ? preview.url : 'about:blank') : src, item.revision);
   const [motionSize, setMotionSize] = useState<{ src: string; width: number; height: number }>();
   // Live HTML can have changed since this turn's snapshot. Its announced
   // canvas only controls the inner viewport; the card's outer frame is stable.

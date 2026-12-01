@@ -1,3 +1,4 @@
+import { callDesignHost } from '../nimi-host-client.js';
 import fs from 'node:fs';
 import { parseStockSearchRequest, type StockSearchRequest } from '@open-design/contracts';
 import { resolveProjectWritePath, validateProjectPath } from '../projects.js';
@@ -689,31 +690,6 @@ export function registerMediaRoutes(app: Express, ctx: RegisterMediaRoutesDeps) 
     }
   };
   app.get('/api/media/models', async (req, res) => {
-    if (req.query.cloud === 'true') {
-      if (!isLocalSameOrigin(req, getResolvedPort())) return res.status(403).json({ error: 'cross-origin request rejected' });
-      const grant = optionalToolGrantFromRequest(req, { operation: 'media:generate' });
-      const projectId = grant?.projectId ?? (typeof req.query.projectId === 'string' ? req.query.projectId : '');
-      if (!projectId) return sendApiError(res, 400, 'BAD_REQUEST', 'projectId is required for the scoped cloud catalogue');
-      if (grant) {
-        if (!await ctx.authorizeProjectToolRequest(res, projectId, { mode: 'read' }, grant.runId)) return;
-      } else if (!await ctx.authorizeProjectRequest(req, res, projectId, { mode: 'read' })) return;
-      try {
-        const workspaceId = getWorkspaceProjectByProjectId(db, projectId)?.workspaceId?.trim() || undefined;
-        const [available, imageModels] = await Promise.all([
-          fetchVelaVideoModels(workspaceId),
-          fetchVelaImageModels(workspaceId),
-        ]);
-        const catalogue: CloudVideoModelsResponse = {
-          video: VIDEO_MODELS.filter((model: MediaModel) => model.provider === 'vela'
-            && available.includes(model.id.replace(/^vela\//, ''))),
-          image: imageModels,
-          source: 'account_workspace_catalogue',
-        };
-        return res.json(catalogue);
-      } catch {
-        return sendApiError(res, 503, 'MEDIA_CATALOG_UNAVAILABLE', 'Cloud media availability could not be verified; do not infer availability from the static catalogue.');
-      }
-    }
     res.json({
       providers: MEDIA_PROVIDERS,
       image: IMAGE_MODELS,
@@ -725,64 +701,11 @@ export function registerMediaRoutes(app: Express, ctx: RegisterMediaRoutesDeps) 
     });
   });
 
-  // Live AIHubMix media catalogue. The static IMAGE_MODELS registry only
-  // seeds a couple of AIHubMix entries; the picker calls this to list the full
-  // image-generation catalogue straight from AIHubMix
-  // (GET /api/v1/models?type=image_generation, public). Ids are prefixed
-  // `aihubmix-` so they stay unique and route through the AIHubMix renderer
-  // (which strips the prefix to the wire name). Falls back to the cached copy
-  // on upstream failure so a transient blip doesn't empty the picker.
-  app.get('/api/media/providers/aihubmix/models', async (req, res) => {
-    if (!isLocalSameOrigin(req, getResolvedPort())) {
-      return res.status(403).json({ error: 'cross-origin request rejected' });
-    }
-    const raw = req.query.type;
-    const type: AIHubMixCatalogType =
-      raw === 'llm' || raw === 'video' || raw === 'tts'
-        ? raw
-        : 'image_generation';
-    // This is an unauthenticated, public GET. The AIHubMix catalogue lives at a
-    // single fixed origin, so we deliberately do NOT honour a caller-supplied
-    // `baseUrl` here — letting the caller pick the fetch target would open an
-    // SSRF hole (e.g. pointing the daemon at http://169.254.169.254/ cloud
-    // metadata). Hard-code the official origin instead; a custom BYOK base URL
-    // only ever needs to differ for authenticated chat/media calls, not for
-    // browsing the public model catalogue.
-    const baseUrl = AIHUBMIX_DEFAULT_BASE_URL;
-    const cacheKey = `${baseUrl}|${type}`;
-    const cached = aihubmixCatalogCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < AIHUBMIX_CATALOG_TTL_MS) {
-      return res.json({ ok: true, cached: true, models: cached.models });
-    }
-    const dispatcher = proxyDispatcherRequestInit();
-    try {
-      const resp = await fetch(aihubmixCatalogUrl(baseUrl, type), {
-        ...dispatcher.requestInit,
-        method: 'GET',
-        // The catalogue endpoint is public — no auth header (sending an empty
-        // Bearer would be rejected by some gateways).
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!resp.ok) {
-        if (cached) return res.json({ ok: true, stale: true, models: cached.models });
-        return res.status(502).json({ ok: false, detail: `aihubmix catalog ${resp.status}` });
-      }
-      const data = await resp.json();
-      const models = parseAIHubMixCatalog(data).map((m) => ({
-        id: `aihubmix-${m.id}`,
-        label: m.label,
-      }));
-      aihubmixCatalogCache.set(cacheKey, { at: Date.now(), models });
-      return res.json({ ok: true, models });
-    } catch (err: any) {
-      if (cached) return res.json({ ok: true, stale: true, models: cached.models });
-      return res
-        .status(502)
-        .json({ ok: false, detail: String(err && err.message ? err.message : err) });
-    } finally {
-      await dispatcher.close();
-    }
+  app.get('/api/media/voices', async (_req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try { res.json(await callDesignHost('voice.options', {}, controller.signal)); }
+    catch (error) { if (!controller.signal.aborted) sendApiError(res, 503, 'MEDIA_VOICES_UNAVAILABLE', error instanceof Error ? error.message : 'Voice options unavailable'); }
   });
 
   app.get('/api/media/config', async (_req, res) => {
@@ -805,30 +728,6 @@ export function registerMediaRoutes(app: Express, ctx: RegisterMediaRoutesDeps) 
       res
         .status(status)
         .json({ error: String(err && err.message ? err.message : err) });
-    }
-  });
-
-  app.get('/api/media/providers/elevenlabs/voices', async (req, res) => {
-    if (!isLocalSameOrigin(req, getResolvedPort())) {
-      return res.status(403).json({ error: 'cross-origin request rejected' });
-    }
-    try {
-      const rawLimit = Number(req.query.limit);
-      const limit = Number.isFinite(rawLimit) ? rawLimit : undefined;
-      const proxyDispatcher = proxyDispatcherRequestInit(process.env);
-      try {
-        const voices = await listElevenLabsVoiceOptions(PROJECT_ROOT, {
-          limit,
-          requestInit: proxyDispatcher.requestInit,
-        });
-        res.json({ voices });
-      } finally {
-        await proxyDispatcher.close();
-      }
-    } catch (err: any) {
-      const message = String(err && err.message ? err.message : err);
-      const status = message.includes('no ElevenLabs API key') ? 400 : 502;
-      res.status(status).json({ error: message });
     }
   });
 

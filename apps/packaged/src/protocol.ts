@@ -29,8 +29,7 @@ export type OdProtocolControl = {
   quiesce(): void;
 };
 
-protocol.registerSchemesAsPrivileged([
-  {
+export const OD_PROTOCOL_REGISTRATION = {
     privileges: {
       corsEnabled: true,
       secure: true,
@@ -39,8 +38,8 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
     },
     scheme: OD_SCHEME,
-  },
-]);
+  };
+
 
 /**
  * Rewrite an incoming `od://` request onto the web sidecar's current address,

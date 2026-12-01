@@ -10790,10 +10790,7 @@ function HtmlViewer({
   );
   useEffect(() => {
     if (
-      workspaceContext?.workspaceType !== 'team'
-      ||
-      useUrlLoadPreview
-      || authoredSrcDocBase !== false
+      (!useUrlLoadPreview && authoredSrcDocBase !== false)
       || effectiveScopedSrcDocPreviewBase
       || !workspaceActive
       || projectResourceReadBlocked
@@ -10956,11 +10953,11 @@ function HtmlViewer({
     workspaceActive,
   ]);
   const basePreviewSrcUrl = useMemo(
-    () => appendResourceQuery(
-      projectRawUrl(projectId, file.name, workspaceContext),
+    () => effectiveScopedSrcDocPreviewBase ? appendResourceQuery(
+      new URL(encodeURIComponent(file.name.split('/').pop()!), effectiveScopedSrcDocPreviewBase.href).href,
       `v=${Math.round(file.mtime)}&r=${reloadKey}&${previewBridgeQuery}`,
-    ),
-    [projectId, file.name, file.mtime, previewBridgeQuery, reloadKey, workspaceContext],
+    ) : 'about:blank',
+    [effectiveScopedSrcDocPreviewBase, file.name, file.mtime, previewBridgeQuery, reloadKey],
   );
   const [previewSrcUrl, setPreviewSrcUrl] = useState(basePreviewSrcUrl);
   // Hold the iframe URL still (it carries file.mtime) while the user is mid

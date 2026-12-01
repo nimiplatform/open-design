@@ -14183,12 +14183,7 @@ export function ProjectView({
   // shortcut wiring. Close to the JSX so the data flow is easy to
   // trace from the toolbar back to its sources.
   const _handleFinalize = useCallback(() => {
-    const request = buildFinalizeRequest(config);
-    if (!request) {
-      setProjectActionsToast(buildFinalizeCredentialsMissingToast(config));
-      return;
-    }
-    void finalize.trigger(request).then((result) => {
+    void finalize.trigger({}).then((result) => {
       if (result) void designMdState.refresh();
     });
   }, [finalize, config, designMdState]);

@@ -1,0 +1,17 @@
+build_profile_ref: electron-pnpm
+profile_role: developer-workflow-input
+test_command: pnpm run test:app
+build_command: pnpm run build:electron:production
+targets:
+  windows-x86_64:
+    os: windows
+    arch: x86_64
+    build_command: pnpm run build:electron:windows
+    payload_path: dist-electron-package/open-design-shell-win32-x64
+    runtime_entry: payload/open-design-shell.exe
+  macos-aarch64:
+    os: macos
+    arch: arm64
+    build_command: pnpm run build:electron:macos
+    payload_path: dist-electron-package/open-design-shell-darwin-arm64
+    runtime_entry: payload/open-design-shell.app/Contents/MacOS/open-design-shell

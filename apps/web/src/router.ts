@@ -302,8 +302,20 @@ function readHistoryIndex(): number {
   return typeof state?.odIndex === 'number' ? state.odIndex : 0;
 }
 
+function usesDesktopFragment(): boolean {
+  return navigator.userAgent.includes('Electron/');
+}
+
+function workspacePathname(): string {
+  return usesDesktopFragment() ? window.location.hash.slice(1) || '/' : window.location.pathname;
+}
+
+function workspaceHref(pathname: string): string {
+  return usesDesktopFragment() ? '#' + pathname : pathname;
+}
+
 function readHistoryLocation(): AcceptedHistoryLocation {
-  return { pathname: window.location.pathname, index: readHistoryIndex() };
+  return { pathname: workspacePathname(), index: readHistoryIndex() };
 }
 
 function isSameHistoryLocation(
@@ -336,7 +348,7 @@ function repairHistoryTraversal(
 
   // A foreign/deep-link entry may not carry a distinct odIndex. Preserve the
   // accepted route without recursively dispatching another popstate.
-  window.history.pushState({ odIndex: previous.index }, '', previous.pathname);
+  window.history.pushState({ odIndex: previous.index }, '', workspaceHref(previous.pathname));
   acceptedHistoryLocation = previous;
 }
 
@@ -440,15 +452,15 @@ interface NavigationOptions {
 
 function commitNavigation(route: Route, opts: NavigationOptions = {}): void {
   const target = buildPath(route);
-  if (target === window.location.pathname) { observeNavigation(() => opts.onCancel?.('same_route')); return; }
+  if (target === workspacePathname()) { observeNavigation(() => opts.onCancel?.('same_route')); return; }
   const index = readHistoryIndex();
   // `replace` keeps the current depth (it swaps the entry in place); a push
   // adds one level so the entry we are leaving becomes the "previous layer".
   const nextState: HistoryState = { odIndex: opts.replace ? index : index + 1 };
   if (opts.replace) {
-    window.history.replaceState(nextState, '', target);
+    window.history.replaceState(nextState, '', workspaceHref(target));
   } else {
-    window.history.pushState(nextState, '', target);
+    window.history.pushState(nextState, '', workspaceHref(target));
   }
   acceptedHistoryLocation = readHistoryLocation();
   opts.onCommit?.();
@@ -499,7 +511,7 @@ function getRouteSnapshot(): Route {
   // Native Back/Forward mutates window.location before its asynchronous guard
   // resolves. Keep render-time reads on the last accepted route until the
   // coordinator explicitly publishes the traversal.
-  const pathname = acceptedHistoryLocation?.pathname ?? window.location.pathname;
+  const pathname = acceptedHistoryLocation?.pathname ?? workspacePathname();
   if (cachedPathname !== pathname || cachedRoute === null) {
     cachedPathname = pathname;
     cachedRoute = parseRoute(pathname);

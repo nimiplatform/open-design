@@ -1,0 +1,91 @@
+app_id: io.github.nimiplatform.open-design
+display_name: OpenDesign
+version: 0.27.3-nimi.3
+profile: standalone
+npm_package_name: open-design
+cargo_package_name: open-design-shell
+native_bundle_identifier: ai.nimi.apps.io.github.nimiplatform.open-design
+package_author: Open Design contributors and Nimi adaptation contributors
+submission_role: developer-submitted-input
+capability_contract_refs:
+  - text.generate
+  - image.generate
+  - video.generate
+  - audio.synthesize
+  - audio.sound_effect.generate
+  - music.generate
+required_standardized_feature_refs: []
+storage_policy:
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: "%APPDATA%/OpenDesign Nimi/workspaces/<workspace-id>/"
+      purpose: Projects, SQLite databases, chat history and generated files on Windows
+      expected_size_band: Megabytes to multiple gigabytes depending on project media
+    - path_pattern: ~/Library/Application Support/OpenDesign Nimi/workspaces/<workspace-id>/
+      purpose: Project files and databases on macOS
+      expected_size_band: Megabytes to multiple gigabytes depending on project media
+    - path_pattern: User-selected project and export folders
+      purpose: Imported workspaces and files saved by the user
+      expected_size_band: Varies with project size and export format
+safety_profile:
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    outputs:
+      - export_visible_marking: absent
+        exposure: publishable
+        in_product_notice: absent
+        machine_readable_marking: absent
+        modality: text
+        publication_control: user-confirmed
+      - export_visible_marking: absent
+        exposure: publishable
+        in_product_notice: absent
+        machine_readable_marking: absent
+        modality: image
+        publication_control: user-confirmed
+      - export_visible_marking: absent
+        exposure: publishable
+        in_product_notice: absent
+        machine_readable_marking: absent
+        modality: audio
+        publication_control: user-confirmed
+      - export_visible_marking: absent
+        exposure: publishable
+        in_product_notice: absent
+        machine_readable_marking: absent
+        modality: video
+        publication_control: user-confirmed
+    risk_features: []
+    subject_notice: not-applicable
+  content_descriptors:
+    - unmoderated-shared-content
+  data_practices:
+    commercial_features:
+      - subscription
+    publisher_direct_external_network: true
+    sensitive_data_categories: []
+    telemetry:
+      - crash-diagnostics
+      - usage-analytics
+    third_party_account: optional
+    user_content_sharing: public
+  high_impact_decision_uses: []
+  intended_audience: general
+support_manifest:
+  diagnostics_bundle_fields:
+    - app_version
+    - runtime_status
+  redaction_rules:
+    - credentials
+  user_visible_issue_categories:
+    - startup
+    - runtime
+  escalation_path: README.md#support
+  kill_switch_visibility: visible
+  recovery_instructions: Restart the App from Nimi. If the problem persists, reinstall the current admitted release.
+review_inputs:
+  manifest: nimi.app.yaml
+  build_profile: .nimi/config/build-profile.yaml
+  scaffold_boundary: .nimi/contracts/scaffold-boundary.yaml
+admission_truth: platform-owned-after-review

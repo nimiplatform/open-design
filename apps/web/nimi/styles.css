@@ -1,0 +1,9 @@
+@import '@nimiplatform/kit/ui/styles.css';
+@import '@nimiplatform/kit/ui/themes/light.css';
+@import '@nimiplatform/kit/ui/themes/nimi-accent.css';
+@import 'tailwindcss';
+@source '../../../node_modules/@nimiplatform/kit/dist/**/*.{js,mjs}';
+
+html, body, #root { height: 100%; margin: 0; }
+
+.od-nimi-workspace > .workspace-shell, .od-nimi-workspace > .app-shell { height: 100%; min-height: 0; }

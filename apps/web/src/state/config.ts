@@ -77,8 +77,8 @@ export const DEFAULT_ORBIT: OrbitConfig = {
 export const DEFAULT_CONFIG: AppConfig = {
   mode: 'daemon',
   apiKey: '',
-  baseUrl: 'https://api.anthropic.com',
-  model: 'claude-sonnet-4-5',
+  baseUrl: '',
+  model: '',
   // New configs should be explicit. loadConfig() still detects parsed legacy
   // saved configs that did not have this field and migrates those from their
   // saved baseUrl/model before applying the current migration version.
@@ -86,8 +86,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   apiVersion: '',
   apiProtocolConfigs: {},
   configMigrationVersion: CONFIG_MIGRATION_VERSION,
-  apiProviderBaseUrl: 'https://api.anthropic.com',
-  agentId: null,
+  apiProviderBaseUrl: '',
+  agentId: 'nimi',
   skillId: null,
   designSystemId: null,
   onboardingCompleted: false,
@@ -815,7 +815,7 @@ export function loadConfig(): AppConfig {
       }
     }
 
-    return merged;
+    return { ...merged, mode: 'daemon', agentId: 'nimi', apiKey: '', model: '', baseUrl: '', apiProtocolConfigs: {}, mediaProviders: {} };
   } catch {
     return {
       ...DEFAULT_CONFIG,
@@ -1097,9 +1097,8 @@ export function mergeDaemonConfig(
     localConfig.onboardingCompleted,
     daemonConfig.onboardingCompleted,
   );
-  if (daemonConfig.agentId !== undefined) {
-    next.agentId = daemonConfig.agentId;
-  }
+  next.agentId = 'nimi';
+  next.mode = 'daemon';
   if (daemonConfig.skillId !== undefined) {
     next.skillId = daemonConfig.skillId;
   }

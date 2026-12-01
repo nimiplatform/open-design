@@ -32,14 +32,16 @@
     "@open-design/release": "workspace:*",
     "@open-design/sidecar": "workspace:*",
     "@open-design/sidecar-proto": "workspace:*",
-    "@open-design/web": "workspace:*"
+    "@open-design/web": "workspace:*",
+    "mime-types": "3.0.2"
   },
   "devDependencies": {
     "@types/node": "24.12.2",
     "@typescript/native": "npm:typescript@7.0.2",
-    "electron": "41.3.0",
+    "electron": "45.4.1",
     "esbuild": "0.28.0",
-    "vitest": "4.1.6"
+    "vitest": "4.1.6",
+    "@types/mime-types": "3.0.1"
   },
   "engines": {
     "node": "~24"

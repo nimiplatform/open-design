@@ -1057,7 +1057,7 @@ export function HomeView({
   }, []);
 
   useEffect(() => {
-    if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'elevenlabs-v3') return;
+    if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'audio.synthesize') return;
     if (elevenLabsVoicesLoaded) return;
     const controller = new AbortController();
     setElevenLabsVoicesLoading(true);
@@ -1082,10 +1082,10 @@ export function HomeView({
   }, [active?.mediaSurface, active?.inputs.model, elevenLabsVoicesLoaded]);
 
   const elevenLabsVoiceWarning = useMemo(() => {
-    if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'elevenlabs-v3') return null;
+    if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'audio.synthesize') return null;
     if (elevenLabsVoicesError) return elevenLabsVoicesError;
     if (elevenLabsVoicesLoaded && elevenLabsVoices.length === 0) {
-      return 'No configured ElevenLabs voices were returned. Using Rachel (default).';
+      return 'The selected speech model has no preset voices available.';
     }
     return null;
   }, [

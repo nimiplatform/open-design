@@ -25,6 +25,16 @@
 
 ---
 
+## Nimi adaptation
+
+This fork tracks [nexu-io/open-design at 829d4c6](https://github.com/nexu-io/open-design/tree/829d4c6386089cbbbcf18b85220a1848f8409a3c), upstream version 0.27.3. The Windows desktop app uses the original OpenDesign project workspace, file tools and exports. Local data belongs to the OpenDesign daemon. Nimi handles design turns and model selections. The browser companion connects to the primary PC for personal managed projects.
+
+Use Node 24.22.3 and pnpm 10.34.7. This development candidate consumes complete local npm archives built from Nimi commit `0c7081516bf02ac25c9fc8a2c2cf5178bceffd91`. The exact packages and archive integrities are recorded in `pnpm-workspace.yaml` and `pnpm-lock.yaml`. Put the referenced archives in `.nimi/local/packages/` before running `pnpm install --frozen-lockfile`. The Windows archive contains the production native binding. A macOS arm64 build requires its own matching native archive.
+
+Run `pnpm exec nimi-app dev --shell electron` with a compatible Home running. To reopen the same data, use `--list-registrations` and then `--resume <selector>`. Use `pnpm dev:web` for the browser companion. Its declared development origins are dedicated to OpenDesign. Set `NIMI_WEB_TLS_CERT` and `NIMI_WEB_TLS_KEY` to certificate files trusted for the selected hostname. The official and local Realm sources have separate hostnames. Public source review is pending.
+
+The desktop design assistant can list, read and write project files and request media generation. Native conversations owned by external coding agents remain available upstream. Sound effects use `audio.sound_effect.generate` on a compatible Runtime. For release engineering run `pnpm exec nimi-app check`, `pnpm exec nimi-app test` and the declared native build/pack targets. Public release preflight requires the candidate packages to be published on npm.
+
 ## What is OpenDesign
 
 OpenDesign is **the 1st collaborative AI design agent workspace**. Start with a brief, then use your coding agent or OpenDesign Cloud to create a prototype that follows your design system. Share it with your team for feedback, and let your agent refine it in the same project.

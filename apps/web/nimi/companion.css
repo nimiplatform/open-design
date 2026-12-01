@@ -1,0 +1,17 @@
+.od-companion { max-width: 90rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); font-family: system-ui, sans-serif; color: #182725; }
+.od-companion header, .od-companion-toolbar { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+.od-companion header { align-items: center; justify-content: space-between; border-bottom: 1px solid #c8d4d1; padding-bottom: 1rem; }
+.od-companion h1 { font-size: 1.75rem; font-weight: 650; letter-spacing: -.04em; }
+.od-companion h2 { font-weight: 650; margin: .25rem 0 1rem; }
+.od-companion label { display: grid; gap: .35rem; font-size: .9rem; }
+.od-companion-toolbar select, .od-companion-toolbar input, .od-companion textarea { padding: .6rem; border: 1px solid #b3bfbc; border-radius: .4rem; background: white; }
+.od-companion header > button, .od-companion-toolbar > button, .od-companion-columns button { background: #214947; color: white; border-radius: .4rem; padding: .6rem .9rem; margin-right: .35rem; }
+.od-companion button:disabled { opacity: .55; }
+.od-companion-columns { display: grid; grid-template-columns: minmax(16rem, 2fr) minmax(18rem, 3fr); gap: 2rem; }
+.od-companion-columns > div { min-width: 0; }
+.od-companion-columns p { margin: .75rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.od-companion-columns textarea { width: 100%; min-height: 6rem; }
+.od-companion-columns iframe { width: 100%; min-height: 26rem; border: 1px solid #d8dfdb; }
+.od-companion-columns img, .od-companion-columns video { max-width: 100%; }
+.od-companion a { text-decoration: underline; }
+@media (max-width: 46rem) { .od-companion-columns { grid-template-columns: 1fr; } }

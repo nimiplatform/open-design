@@ -68,6 +68,10 @@ const residualSkippedDirectories = new Set([
 ]);
 
 const residualAllowedExactPaths = new Set([
+  // Copied from the pinned Nimi App Tools native scaffold; the packaging
+  // entry adds the OpenDesign daemon and the upstream resource catalogues.
+  "scripts/app-icons.mjs",
+  "scripts/package-electron-production.mjs",
   // esbuild config entrypoints are executed directly by Node before package
   // dist output exists.
   "packages/agui-adapter/esbuild.config.mjs",
@@ -245,6 +249,10 @@ function isResidualSkippedDirectoryName(directoryName: string): boolean {
   );
 }
 
+const nimiBuildDirectories = new Set([
+  ".nimi/local", "dist-electron", "dist-electron-package", "dist-nimi", "dist-renderer", "dist-web",
+]);
+
 async function collectResidualJavaScript(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const residualFiles: string[] = [];
@@ -254,6 +262,7 @@ async function collectResidualJavaScript(directory: string): Promise<string[]> {
     const repositoryPath = toRepositoryPath(fullPath);
 
     if (entry.isDirectory()) {
+      if (nimiBuildDirectories.has(repositoryPath)) continue;
       if (isResidualSkippedDirectoryName(entry.name) || isResidualAllowedPath(`${repositoryPath}/`)) {
         continue;
       }

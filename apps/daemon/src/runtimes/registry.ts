@@ -73,10 +73,13 @@ export function readLocalAgentProfileDefs(
   return readLocalAgentProfileDefsFromFile(baseDefs);
 }
 
-export const AGENT_DEFS: RuntimeAgentDef[] = [
-  ...SHIPPED_AGENT_DEFS,
-  ...readLocalAgentProfileDefs(SHIPPED_AGENT_DEFS),
-];
+const nimiDesignAgent: RuntimeAgentDef = {
+  id: 'nimi', name: 'Nimi', bin: '', versionArgs: [], fallbackModels: [],
+  buildArgs() { throw new Error('Nimi design conversations run inside the workspace'); },
+  streamFormat: 'agent',
+};
+
+export const AGENT_DEFS: RuntimeAgentDef[] = [nimiDesignAgent];
 
 const ids = new Set();
 for (const def of AGENT_DEFS) {

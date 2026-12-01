@@ -46,6 +46,7 @@ import {
 } from "@open-design/sidecar";
 
 import { createDesktopRuntime, type DesktopRuntime } from "./runtime.js";
+export { createDesktopRuntime, type DesktopRuntime };
 import { registerDesktopAuthWithDaemon } from "./register-desktop-auth.js";
 export { registerDesktopAuthWithDaemon } from "./register-desktop-auth.js";
 import { dispatchInviteDeeplink, registerInviteDeeplink } from "./invite-deeplink.js";

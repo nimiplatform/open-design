@@ -21,6 +21,7 @@
 // export — verified during PR #493). Schema-mismatch tests in the test
 // file would catch any drift between this restated union and the contract.
 
+import { generateWorkspaceText } from '../nimi-host-client.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import * as path from 'node:path';
@@ -292,8 +293,6 @@ export async function finalizeDesignPackage(
     `${OUTPUT_FILENAME}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`,
   );
   const now = options.now ?? (() => new Date());
-  const protocol = options.protocol ?? 'anthropic';
-  const baseUrl = options.baseUrl ?? defaultBaseUrlForFinalizeProtocol(protocol);
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
   let lockFd: number | null = null;
@@ -361,60 +360,10 @@ export async function finalizeDesignPackage(
     // INTERNAL. Per @lefarcen P1 review on PR #832: only HTTP-non-OK
     // responses were previously wrapped, leaving DNS/parse failures to
     // surface as generic 500s.
-    const timeoutController = new AbortController();
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-    let response: Response;
-    try {
-      const callParams: FinalizeProviderCallParams = {
-        protocol,
-        apiKey: options.apiKey,
-        baseUrl,
-        model: options.model,
-        maxTokens,
-        systemPrompt,
-        userPrompt,
-      };
-      if (options.apiVersion) callParams.apiVersion = options.apiVersion;
-      callParams.signal = options.signal
-        ? AbortSignal.any([options.signal, timeoutController.signal])
-        : timeoutController.signal;
-      if (options.fetchImpl) callParams.fetchImpl = options.fetchImpl;
-      try {
-        response = await callFinalizeProviderWithRetry(callParams);
-      } catch (err: unknown) {
-        if (err instanceof FinalizeUpstreamError) throw err;
-        const errName =
-          err && typeof err === 'object' && 'name' in err
-            ? (err as { name?: unknown }).name
-            : '';
-        if (errName === 'AbortError') throw err; // route handler maps to 503
-        // Network-level failure (TypeError from fetch, ENOTFOUND/ECONNREFUSED
-        // via cause.code, etc.) — rewrap as upstream failure so the route
-        // handler maps to 502 UPSTREAM_FAILED with redacted details.
-        const message = err instanceof Error ? err.message : String(err);
-        throw new FinalizeUpstreamError(502, '', `upstream ${protocol} network error: ${message}`);
-      }
-    } finally {
-      clearTimeout(timeoutId);
-    }
-
-    // Phase 8: extract DESIGN.md body and usage counters. A 200 with a body
-    // that isn't valid JSON (or isn't an object) is treated as an upstream
-    // failure rather than letting JSON.parse's SyntaxError surface as 500.
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new FinalizeUpstreamError(
-        502,
-        '',
-        `upstream ${providerLabel(protocol)} returned non-JSON body: ${message}`,
-      );
-    }
-    const designMd = extractDesignMd(payload, protocol);
-    const { inputTokens, outputTokens } = extractTokenUsage(payload, protocol);
+    const deadline = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    const designMd = await generateWorkspaceText(systemPrompt, userPrompt, signal, maxTokens);
+    signal.throwIfAborted();
 
     // Phase 9: atomic write. Mirror PR #493: writeFileSync({flag:'wx'}) →
     // reopen for fsync → rename. On any failure unlink tmp; rethrow so the
@@ -442,8 +391,8 @@ export async function finalizeDesignPackage(
       designMdPath: finalPath,
       bytesWritten: encoded.length,
       model: options.model,
-      inputTokens,
-      outputTokens,
+      inputTokens: null,
+      outputTokens: null,
       artifact: artifact
         ? {
             name: artifact.name,

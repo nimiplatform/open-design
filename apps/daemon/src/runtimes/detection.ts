@@ -827,6 +827,9 @@ export async function detectAgent(
   def: RuntimeAgentDef,
   configuredEnv: Record<string, string> = {},
 ): Promise<DetectedAgent> {
+  if (def.id === 'nimi') {
+    return { ...stripFns(def), available: Boolean(process.connected), models: [], modelsSource: 'live' };
+  }
   try {
     return await probe(def, configuredEnv);
   } catch {

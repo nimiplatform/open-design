@@ -621,7 +621,12 @@ export async function renameProjectFileVersionStore(
       });
       return;
     } catch (err) {
-      if (!isExistingTargetError(err)) throw err;
+      if (!isExistingTargetError(err)) {
+        // Windows returns EPERM when the destination directory already exists.
+        if (process.platform !== 'win32' || errorCode(err) !== 'EPERM') throw err;
+        const target = await stat(newRoot).catch(() => null);
+        if (!target?.isDirectory()) throw err;
+      }
     }
 
     const existingState = await readVersionManifestState(projectsRoot, projectId, safeTo);

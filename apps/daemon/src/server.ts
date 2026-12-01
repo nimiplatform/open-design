@@ -914,6 +914,7 @@ import { registerFinalizeRoutes, registerImportRoutes, registerProjectExportRout
 import { registerHandoffRoutes } from './routes/handoff.js';
 
 import { TranscriptExportLockedError } from './transcript-export.js';
+import { runNimiDesign } from './nimi-design-ai.js';
 import { registerChatRoutes } from './routes/chat.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { composeRunTerminalHooks, createRunNoticeLog } from './runtimes/run-notices.js';
@@ -3213,6 +3214,8 @@ export function createPersonalPublishedCommentMutationHandler(db: Database.Datab
     recordPersonalPublishedCommentMutation(db, comment, context, deleted);
 }
 
+export function startServer(options: StartServerOptions & { returnServer: true }): Promise<StartServerResult>;
+export function startServer(options?: StartServerOptions): Promise<string | StartServerResult>;
 export async function startServer({
   port = 7456,
   host = normalizeDaemonBindHost(process.env.OD_BIND_HOST),
@@ -3342,7 +3345,9 @@ export async function startServer({
       // header here because a reverse proxy MUST always forward the
       // credentials; the loopback bypass exists for the localhost desktop
       // UI which has no proxy in the path.
-      if (isLoopbackPeerAddress(req.socket?.remoteAddress)) return next();
+      if (process.env.OD_NIMI_WORKSPACE === '1') {
+        if (apiTokenAuthorizationMatches(req.get('x-open-design-workspace'), apiToken)) return next();
+      } else if (isLoopbackPeerAddress(req.socket?.remoteAddress)) return next();
       if (apiTokenAuthorizationMatches(req.get('authorization'), apiToken)) return next();
       if (
         req.method === 'POST'
@@ -11769,7 +11774,7 @@ export async function startServer({
         'AGENT_UNAVAILABLE',
         `unknown agent: ${agentId}`,
       );
-    if (!def.bin)
+    if (!def.bin && def.id !== 'nimi')
       return failRun('AGENT_UNAVAILABLE', 'agent has no binary');
     const byokOpenCodeProvider = def.id === 'byok-opencode'
       ? buildOpenCodeByokProviderConfig(
@@ -13187,6 +13192,32 @@ export async function startServer({
       composedPrompt: composed,
       clientInstructionPrompt,
     } = composedResult;
+    if (def.id === 'nimi') {
+      const controller = new AbortController();
+      run.nimiTask = controller;
+      const send = (event, data) => {
+        persistRunEventToAssistantMessage(db, run, event, data);
+        design.runs.emit(run, event, data);
+      };
+      try {
+        if (run.cancelRequested) controller.abort();
+        controller.signal.throwIfAborted();
+        run.status = 'running';
+        send('start', { runId: run.id, agentId: 'nimi', projectId, streamFormat: 'agent' });
+        await runNimiDesign({
+          prompt: composed, projectsRoot: PROJECTS_DIR, projectId, metadata: projectRecord?.metadata,
+          resourcesRoot: DAEMON_RESOURCE_ROOT ?? PROJECT_ROOT, onTool: event => send('agent', event),
+          signal: controller.signal, onText: delta => send('agent', { type: 'text_delta', delta }),
+        });
+        controller.signal.throwIfAborted();
+        return finishRun('succeeded', 0);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        return failRun('NIMI_DESIGN_FAILED', error instanceof Error ? error.message : String(error));
+      } finally {
+        delete run.nimiTask;
+      }
+    }
     if (strategyTaskAtStart?.inputStage === 'request') {
       assertOdNextSemanticRequestFactProducerCoverage('request', {
         prior_transcript: typeof priorTranscript === 'string' ? priorTranscript : '',

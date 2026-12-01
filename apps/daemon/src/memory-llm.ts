@@ -45,6 +45,7 @@
 // — produces a record in `memory-extractions.ts` so the settings panel
 // can show running / skipped / success / failed states in real time.
 
+import { generateWorkspaceText } from './nimi-host-client.js';
 import { MEMORY_TYPES } from '@open-design/contracts';
 import {
   composeMemoryBody,
@@ -1269,21 +1270,7 @@ async function collectProposedEntries(dataDir, input, options) {
     }
   }
 
-  const provider = await pickProvider(
-    projectRoot,
-    dataDir,
-    chatAgentId,
-    chatProvider,
-    chatModel,
-  );
-  if (!provider) {
-    const reason =
-      projectRoot && await hasUnsupportedMediaProviderConfig(projectRoot)
-        ? 'unsupported-provider'
-        : 'no-provider';
-    recordSkip({ userMessage, reason, kind: extractionKind, extractionOrigin });
-    return { status: 'skipped', attemptId: null, proposed: [], existingEntries: [] };
-  }
+  const provider = { kind: 'nimi', model: 'Nimi', credentialSource: 'Nimi Home' };
 
   // Past this point we have a provider committed and an actual model
   // call about to happen — switch from one-shot skip records to a
@@ -1314,24 +1301,7 @@ async function collectProposedEntries(dataDir, input, options) {
 
   let raw = '';
   try {
-    if (provider.transport === 'chat-cli') {
-      raw = await callLocalCli(provider, systemPrompt, userPayload, {
-        dataDir,
-        projectRoot,
-        localCliRunner: options?.localCliRunner,
-      });
-    } else if (provider.kind === 'anthropic') {
-      raw = await callAnthropic(provider, systemPrompt, userPayload);
-    } else if (provider.kind === 'azure') {
-      raw = await callAzure(provider, systemPrompt, userPayload);
-    } else if (provider.kind === 'google') {
-      raw = await callGoogle(provider, systemPrompt, userPayload);
-    } else {
-      // openai or ollama — both speak the OpenAI chat-completions
-      // wire shape, so callOpenAI handles them with just a different
-      // base URL.
-      raw = await callOpenAI(provider, systemPrompt, userPayload);
-    }
+    raw = await generateWorkspaceText(systemPrompt, userPayload, options?.signal ?? new AbortController().signal);
   } catch (err) {
     // err.message is already pre-formatted by describeFetchError() when
     // the call layer caught a network error. For HTTP-level failures

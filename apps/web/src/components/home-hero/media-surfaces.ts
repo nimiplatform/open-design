@@ -155,7 +155,7 @@ export function normalizeHomeMediaInputs(
     audioType,
     model,
     duration: validAudioDuration(audioType, raw.duration),
-    ...(model === 'elevenlabs-v3'
+    ...(model === 'audio.synthesize'
       ? { voice: normalizedElevenLabsVoice(stringValue(raw.voice), voiceOptions) }
       : {}),
   };
@@ -276,7 +276,7 @@ function fieldsForSurface(
     selectField('model', 'Model', audioModels.map((m) => m.id), modelLabels(audioModels)),
     selectField('duration', 'Duration', audioDurationsForKind(audioType).map(String), secondsLabels(audioDurationsForKind(audioType))),
   ];
-  if (model === 'elevenlabs-v3') {
+  if (model === 'audio.synthesize') {
     const voices = homeElevenLabsVoiceOptions(voiceOptions);
     fields.push(withPopoverNote(
       selectField('voice', 'Voice', voices.map((voice) => voice.voiceId), voiceLabels(voices), undefined),
@@ -437,8 +437,7 @@ function validAudioDuration(kind: AudioKind, raw: unknown): number {
 
 function homeAudioModels(kind: AudioKind) {
   if (kind === 'music') return [];
-  const runnableProviders = new Set(['minimax', 'fishaudio', 'senseaudio', 'elevenlabs', 'openai', 'volcengine', 'aihubmix']);
-  return AUDIO_MODELS_BY_KIND[kind].filter((model) => runnableProviders.has(model.provider));
+  return AUDIO_MODELS_BY_KIND[kind];
 }
 
 function defaultHomeAudioModel(kind: AudioKind): string {
@@ -450,17 +449,16 @@ function defaultHomeAudioModel(kind: AudioKind): string {
 function homeElevenLabsVoiceOptions(
   voices: Array<{ voiceId: string; name: string }>,
 ): Array<{ voiceId: string; name: string }> {
-  if (voices.length > 0) return voices;
-  return [{ voiceId: ELEVENLABS_DEFAULT_VOICE_ID, name: ELEVENLABS_DEFAULT_VOICE_LABEL }];
+  return voices;
 }
 
 function normalizedElevenLabsVoice(
   rawVoice: string,
   voices: Array<{ voiceId: string; name: string }>,
 ): string {
-  if (voices.length === 0) return rawVoice || ELEVENLABS_DEFAULT_VOICE_ID;
+  if (voices.length === 0) return rawVoice;
   if (voices.some((voice) => voice.voiceId === rawVoice)) return rawVoice;
-  return voices[0]?.voiceId ?? ELEVENLABS_DEFAULT_VOICE_ID;
+  return voices[0]?.voiceId ?? '';
 }
 
 function validOption<T extends string>(

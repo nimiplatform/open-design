@@ -47,8 +47,8 @@ function formatLookupError(response: Response, detail: string): string {
   const statusText = readString(response.statusText);
   const statusLabel = statusText ? `${response.status} ${statusText}` : String(response.status);
   return detail
-    ? `ElevenLabs voice list could not be loaded (${statusLabel}): ${detail}`
-    : `ElevenLabs voice list could not be loaded (${statusLabel})`;
+    ? `Nimi voice list could not be loaded (${statusLabel}): ${detail}`
+    : `Nimi voice list could not be loaded (${statusLabel})`;
 }
 
 function normalizeVoice(value: unknown): AudioVoiceOption | null {
@@ -69,7 +69,7 @@ function normalizeVoice(value: unknown): AudioVoiceOption | null {
 export async function fetchElevenLabsVoiceOptions(
   signal?: AbortSignal,
 ): Promise<AudioVoiceOption[]> {
-  const response = await fetch('/api/media/providers/elevenlabs/voices?limit=100', {
+  const response = await fetch('/api/media/voices', {
     signal,
   });
   if (!response.ok) {

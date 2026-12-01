@@ -1,0 +1,38 @@
+import { spawnSync } from 'node:child_process';
+import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { copyBundledResourceTrees } from '../tools/pack/src/resources/index.ts';
+
+// The renderer and native Host live in the ASAR. The Node executable, project
+// resources and daemon's native dependencies must be real files on disk.
+export async function stageOpenDesignWorkspace(staging: string, root: string) {
+  const workspace = path.join(staging, 'workspace');
+  const daemon = path.join(workspace, 'apps', 'daemon');
+  await mkdir(path.dirname(daemon), { recursive: true });
+  const manager = process.env.npm_execpath;
+  if (!manager) throw new Error('Run the native production build using the project pnpm.');
+  const deploy = spawnSync(process.execPath, [manager, '--filter', '@open-design/daemon', '--config.node-linker=hoisted', 'deploy', '--legacy', '--prod', daemon], {
+    cwd: root, stdio: 'inherit', windowsHide: true, env: { ...process.env, OPEN_DESIGN_POSTINSTALL_PHASE: 'dependencies' },
+  });
+  if (deploy.error) throw deploy.error;
+  if (deploy.status !== 0) throw new Error('Could not deploy the OpenDesign daemon.');
+  await readFile(path.join(daemon, 'dist', 'nimi-worker.js'));
+  const require = createRequire(path.join(root, 'package.json'));
+  const windows = process.platform === 'win32';
+  const nodeRoot = path.dirname(require.resolve((windows ? 'node-win-x64' : 'node-bin-darwin-arm64') + '/package.json'));
+  const executable = windows ? 'node.exe' : 'node';
+  await mkdir(path.join(workspace, 'bin'), { recursive: true });
+  await copyFile(path.join(nodeRoot, 'bin', executable), path.join(workspace, 'bin', executable));
+  await copyFile(path.join(root, 'licenses', 'node-24.22.3.txt'), path.join(workspace, 'bin', 'NODE-LICENSE'));
+  await copyFile(path.join(root, 'LICENSE'), path.join(workspace, 'LICENSE'));
+  await copyBundledResourceTrees({ workspaceRoot: root, resourceRoot: path.join(workspace, 'content') });
+  // Junctions in an extracted Windows package can still refer to the author's
+  // pnpm store or a staging path. Refuse to distribute such a payload.
+  for (const entry of await readdir(daemon, { recursive: true, withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error('Daemon deployment contains a link: ' + path.relative(daemon, path.join(entry.parentPath, entry.name)));
+    }
+  }
+  return workspace;
+}

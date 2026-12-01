@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 // dev-all launcher overrides OD_PORT after probing for a free port; we read
 // the same env so /api, /artifacts, and /frames always reach the right
 // daemon instance during `next dev`.
-const DAEMON_PORT = Number(process.env.OD_PORT) || 7456;
+const DAEMON_PORT = Number(process.env.OD_PORT) || 1477;
 const DAEMON_ORIGIN = `http://127.0.0.1:${DAEMON_PORT}`;
 
 // The regular CLI build still ships as a static export so the `od` daemon can
