@@ -1,5 +1,7 @@
 import type { NimiElectronAppBusinessServices } from '@nimiplatform/kit/shell/electron/main';
-import type { NimiLocalAppScenarioJobSpec } from '@nimiplatform/sdk/app';
+import { createNimiLocalAppRuntimeScenarioJobClient, type NimiLocalAppScenarioJobSpec } from '@nimiplatform/sdk/app';
+import { observeNimiRuntimeScenarioJob } from '@nimiplatform/sdk/runtime';
+import { ScenarioType } from '@nimiplatform/sdk/runtime/generated';
 
 export type DesignMediaInput = {
   surface: 'image' | 'video' | 'audio'; prompt: string; audioKind?: 'sfx' | 'music' | 'speech';
@@ -8,7 +10,7 @@ export type DesignMediaInput = {
   voice?: string; language?: string; promptInfluence?: number; loop?: boolean;
 };
 
-export async function generateDesignMedia(services: NimiElectronAppBusinessServices, input: DesignMediaInput, signal: AbortSignal) {
+export async function generateDesignMedia(services: NimiElectronAppBusinessServices, input: DesignMediaInput, signal: AbortSignal, submissionId: string) {
   const refs: string[] = [];
   for (const image of input.refs) {
     signal.throwIfAborted();
@@ -33,31 +35,25 @@ export async function generateDesignMedia(services: NimiElectronAppBusinessServi
     spec = { type: 'music-generate', prompt: input.prompt, lyrics: '', durationSeconds: input.duration };
   } else throw new Error('Unsupported media type');
 
-  const submitted = await services.ai.scenarioJobs.submit(spec);
-  const id = submitted.job.jobId;
-  const cancel = () => { void services.ai.scenarioJobs.cancel(id, 'Design task canceled').catch(() => undefined); };
-  if (signal.aborted) { cancel(); signal.throwIfAborted(); }
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    const updates = await services.ai.scenarioJobs.subscribe(id);
-    try {
-      let job = (await services.ai.scenarioJobs.get(id)).job;
-      for await (const event of (async function* () {
-        yield job;
-        for await (const update of updates) yield update.job;
-      })()) {
-        signal.throwIfAborted();
-        job = event;
-        if (job.status === 'completed') {
-          const artifact = job.artifacts.find(a => a.mimeType.startsWith(input.surface + '/'));
-          if (!artifact) throw new Error('Generated project media has no matching artifact.');
-          const result = await services.ai.artifacts.read(artifact.artifactId);
-          signal.throwIfAborted();
-          return { base64: Buffer.from(result.bytes).toString('base64'), mime: result.mimeType };
-        }
-        if (['failed', 'timeout', 'canceled'].includes(job.status)) throw new Error(job.reasonDetail || job.reasonCode || job.status);
-      }
-      throw new Error('Media observation ended before completion.');
-    } finally { await updates.cancel(); }
-  } finally { signal.removeEventListener('abort', cancel); }
+  const scenarioTypes = {
+    'image-generate': ScenarioType.IMAGE_GENERATE,
+    'video-generate': ScenarioType.VIDEO_GENERATE,
+    'speech-synthesize': ScenarioType.SPEECH_SYNTHESIZE,
+    'music-generate': ScenarioType.MUSIC_GENERATE,
+    'sound-effect-generate': ScenarioType.SOUND_EFFECT_GENERATE,
+  } as const;
+  const submitted = await services.ai.scenarioJobs.submit(spec, { clientSubmissionId: submissionId });
+  // The SDK observes the admitted job using both events and Get. Get also
+  // advances acquisition of native-provider results after the first receipt.
+  const result = await observeNimiRuntimeScenarioJob({
+    ai: createNimiLocalAppRuntimeScenarioJobClient(services.ai),
+    jobId: submitted.job.jobId, scenarioType: scenarioTypes[spec.type],
+    signal, cancelSignal: signal, abortReason: 'OpenDesign task canceled',
+  });
+  signal.throwIfAborted();
+  const artifact = result.artifacts.find(item => item.mimeType.startsWith(input.surface + '/'));
+  if (!artifact) throw new Error('Generated project media has no matching artifact.');
+  const media = await services.ai.artifacts.read(artifact.artifactId);
+  signal.throwIfAborted();
+  return { base64: Buffer.from(media.bytes).toString('base64'), mime: media.mimeType };
 }

@@ -34,7 +34,7 @@
     "@lexical/react": "0.36.2",
     "@lexical/utils": "0.36.2",
     "@nimiplatform/kit": "0.24.0-rc.27.open-design.1",
-    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.1",
+    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.2",
     "@open-design/components": "workspace:*",
     "@open-design/contracts": "workspace:*",
     "@open-design/host": "workspace:*",

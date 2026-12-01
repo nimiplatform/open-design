@@ -10,7 +10,7 @@ overrides:
   "@nimiplatform/kit-protected-local-win32-x64": file:.nimi/local/packages/nimiplatform-kit-protected-local-win32-x64-0.24.0-rc.27.open-design.1.tgz
   "@nimiplatform/app-tools": file:.nimi/local/packages/nimiplatform-app-tools-0.16.0-rc.27.open-design.1.tgz
   "@nimiplatform/kit": file:.nimi/local/packages/nimiplatform-kit-0.24.0-rc.27.open-design.1.tgz
-  "@nimiplatform/sdk": file:.nimi/local/packages/nimiplatform-sdk-0.24.0-rc.15.open-design.1.tgz
+  "@nimiplatform/sdk": file:.nimi/local/packages/nimiplatform-sdk-0.24.0-rc.15.open-design.2.tgz
   brace-expansion: 5.0.9
   devalue: 5.8.1
   fast-uri: 3.1.5

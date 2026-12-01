@@ -33,7 +33,9 @@
     "@open-design/sidecar": "workspace:*",
     "@open-design/sidecar-proto": "workspace:*",
     "@open-design/web": "workspace:*",
-    "mime-types": "3.0.2"
+    "mime-types": "3.0.2",
+    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.2",
+    "@nimiplatform/kit": "0.24.0-rc.27.open-design.1"
   },
   "devDependencies": {
     "@types/node": "24.12.2",

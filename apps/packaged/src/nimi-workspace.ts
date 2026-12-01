@@ -86,7 +86,7 @@ export class OpenDesignWorkspace {
           const input = message.input as NimiLocalAppTextTurnInput;
           return services.ai.scenario.execute({ type: 'text-generate', messages: input.messages, tools: input.tools, ...(input.maxTokens ? { maxTokens: input.maxTokens } : {}) }, { signal: active });
         }
-        if (message.operation === 'media.generate') return generateDesignMedia(services, message.input as DesignMediaInput, active);
+        if (message.operation === 'media.generate') return generateDesignMedia(services, message.input as DesignMediaInput, active, message.id);
         throw new Error('Unsupported OpenDesign operation');
       };
       const reply = (data: object) => { if (worker.connected && !signal.aborted) worker.send({ kind: 'reply', id: message.id, ...data }); };

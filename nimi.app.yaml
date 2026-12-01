@@ -3,7 +3,7 @@ profile: standalone
 app_id: io.github.nimiplatform.open-design
 public_slug: open-design
 display_name: OpenDesign
-version: 0.27.3-nimi.3
+version: 0.27.3-nimi.4
 app_access:
   - runtime.consume
   - integration.provide

@@ -78,7 +78,8 @@
     "@typescript/native": "npm:typescript@7.0.2",
     "esbuild": "0.28.0",
     "jsdom": "29.1.1",
-    "vitest": "4.1.6"
+    "vitest": "4.1.6",
+    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.2"
   },
   "engines": {
     "node": "~24"

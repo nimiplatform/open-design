@@ -1,6 +1,6 @@
 {
   "name": "open-design",
-  "version": "0.27.3-nimi.3",
+  "version": "0.27.3-nimi.4",
   "private": true,
   "packageManager": "pnpm@10.34.7",
   "type": "module",
@@ -35,7 +35,7 @@
     "build:electron": "pnpm --filter @open-design/desktop build && pnpm --filter @open-design/daemon build && node --experimental-strip-types scripts/build-nimi-host.ts",
     "build:electron:windows": "pnpm run build:electron:production",
     "build:electron:macos": "pnpm run build:electron:production",
-    "test:app": "pnpm --filter @open-design/daemon test --run tests/project-file-versions.test.ts tests/project-file-range.test.ts tests/routes/projects.test.ts tests/nimi-design.test.ts",
+    "test:app": "pnpm --filter @open-design/daemon test --run tests/project-file-versions.test.ts tests/project-file-range.test.ts tests/routes/projects.test.ts tests/nimi-design.test.ts && pnpm --filter @open-design/packaged exec vitest run -c vitest.config.ts tests/nimi-media.test.ts",
     "dev:electron": "nimi-app dev --shell electron",
     "sync": "nimi-app sync",
     "pack": "nimi-app pack",
@@ -70,7 +70,7 @@
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.1",
+    "@nimiplatform/sdk": "0.24.0-rc.15.open-design.2",
     "@nimiplatform/kit": "0.24.0-rc.27.open-design.1",
     "@open-design/desktop": "workspace:*"
   },
