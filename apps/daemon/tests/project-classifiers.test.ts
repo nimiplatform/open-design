@@ -50,7 +50,7 @@ describe('kindFor', () => {
   });
 
   it('classifies audio extensions as audio', () => {
-    for (const ext of ['.mp3', '.wav', '.m4a']) {
+    for (const ext of ['.mp3', '.wav', '.m4a', '.ogg']) {
       expect(kindFor(`track${ext}`)).toBe('audio');
     }
   });
@@ -136,6 +136,7 @@ describe('mimeFor', () => {
     expect(mimeFor('a.webm')).toBe('video/webm');
     expect(mimeFor('a.mp3')).toBe('audio/mpeg');
     expect(mimeFor('a.wav')).toBe('audio/wav');
+    expect(mimeFor('a.ogg')).toBe('audio/ogg');
     expect(mimeFor('a.m4a')).toBe('audio/mp4');
   });
 

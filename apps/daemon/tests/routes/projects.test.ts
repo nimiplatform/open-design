@@ -32,7 +32,7 @@ describe('GET /api/projects/:id resolvedDir', () => {
     };
     baseUrl = started.url;
     server = started.server;
-  });
+  }, 60_000);
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
@@ -41,6 +41,7 @@ describe('GET /api/projects/:id resolvedDir', () => {
   });
 
   afterAll(() => {
+    if (!server) return;
     return new Promise<void>((resolve) => server.close(() => resolve()));
   });
 

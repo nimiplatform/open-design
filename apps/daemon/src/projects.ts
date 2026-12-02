@@ -1639,6 +1639,7 @@ const EXT_MIME = {
   '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
   '.m4a': 'audio/mp4',
 };
 
@@ -1750,7 +1751,7 @@ export function kindFor(name) {
     return 'image';
   }
   if (['.mp4', '.mov', '.webm'].includes(ext)) return 'video';
-  if (['.mp3', '.wav', '.m4a'].includes(ext)) return 'audio';
+  if (['.mp3', '.wav', '.m4a', '.ogg'].includes(ext)) return 'audio';
   if (['.md', '.txt'].includes(ext)) return 'text';
   if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.css', '.py'].includes(ext)) {
     return 'code';
