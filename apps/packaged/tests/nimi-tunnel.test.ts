@@ -84,13 +84,15 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
       ['GET', '/api/v1/models'],
       ['DELETE', '/api/projects'],
       ['GET', '/api/projects/p1/raw/../secret.txt'],
+      ['GET', '/api/projects/p1/raw/index.html'],
+      ['GET', '/api/projects/p1/raw/assets/poster.html'],
     ] as const;
     for (const [method, route] of blocked) {
       expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, method, route)).toBe(false);
     }
     expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, 'GET', '/api/projects')).toBe(true);
-    expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, 'GET', '/api/projects/p1/raw/index.html')).toBe(true);
-    expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, 'GET', '/api/projects/p1/raw/assets/poster.html')).toBe(true);
+    expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, 'GET', '/api/projects/p1/raw?path=index.html')).toBe(true);
+    expect(matchTunnelRoute(OPEN_DESIGN_TUNNEL_ROUTES, REMOTE_TUNNEL_STREAM_KIND.HTTP, 'GET', '/api/projects/p1/raw?path=a%2Fb%2Fc%2Fd%2Fe%2Fposter.html')).toBe(true);
   });
 
   it('injects workspace token header and rejects browser CSRF and workspace spoofing headers', async () => {
@@ -216,17 +218,17 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
 
     // 2. Direct tunnel requests to imported OS dir or team project are rejected 403
     for (const badId of ['imported-os-dir', 'team-proj-1', 'nonexistent-proj']) {
-      for (const suffix of ['/files', '/raw/secret.txt', '/raw/sub/secret.txt', '/conversations', '/events']) {
+      for (const suffix of ['/files', '/raw?path=secret.txt', '/raw?path=sub%2Fsecret.txt', '/conversations', '/events']) {
         const res = await rawHttpRequest(forwarder.baseUrl, `/api/projects/${badId}${suffix}`);
         expect(res.status, `expected 403 for /api/projects/${badId}${suffix}`).toBe(403);
       }
     }
     expect(upstreamHits.some((hit) => hit.includes('imported-os-dir') || hit.includes('team-proj-1'))).toBe(false);
 
-    // 3. Personal project endpoints succeed
+    // 3. Personal project endpoints succeed (including arbitrary nested depth via ?path=)
     const okFiles = await rawHttpRequest(forwarder.baseUrl, '/api/projects/personal-1/files');
     expect(okFiles.status).toBe(200);
-    const okRaw = await rawHttpRequest(forwarder.baseUrl, '/api/projects/personal-1/raw/index.html');
+    const okRaw = await rawHttpRequest(forwarder.baseUrl, '/api/projects/personal-1/raw?path=a%2Fb%2Fc%2Fd%2Findex.html');
     expect(okRaw.status).toBe(200);
 
     // 4. POST /api/runs rejects imported OS dir and team project with 403 without reaching upstream

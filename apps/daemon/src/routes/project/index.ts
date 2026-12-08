@@ -7135,20 +7135,25 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   // Preflight for the raw file route. Current artifact fetches are simple GETs
   // (no preflight needed), but an explicit handler future-proofs the route if
   // artifacts ever add custom request headers.
-  app.options(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, (req, res) => {
+  const handleProjectRawOptions = (req: express.Request, res: express.Response) => {
     if (req.headers.origin === 'null') {
       res.header('Access-Control-Allow-Origin', '*');
       res.header('Access-Control-Allow-Methods', 'GET');
       res.header('Access-Control-Allow-Headers', 'Content-Type');
     }
     res.sendStatus(204);
-  });
+  };
 
-  app.get(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, async (req, res) => {
+  app.options('/api/projects/:id/raw', handleProjectRawOptions);
+  app.options(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, handleProjectRawOptions);
+
+  const handleProjectRawGet = async (
+    req: express.Request,
+    res: express.Response,
+    projectId: string,
+    relPath: string,
+  ) => {
     try {
-      const params = req.params as unknown as { 0?: string; 1?: string };
-      const projectId = String(params[0] ?? '');
-      const relPath = String(params[1] ?? '');
       if (rejectInternalVersionPath(res, relPath)) return;
       const project = getProject(db, projectId);
       if (!project) {
@@ -7268,6 +7273,26 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         String(err),
       );
     }
+  };
+
+  app.get('/api/projects/:id/raw', async (req, res) => {
+    const rawPath = req.query.path;
+    if (
+      typeof rawPath !== 'string'
+      || rawPath.length === 0
+      || rawPath.includes('\0')
+      || rawPath.includes('\\')
+      || rawPath.startsWith('/')
+      || rawPath.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+    ) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'invalid project file path');
+    }
+    return handleProjectRawGet(req, res, String(req.params.id ?? ''), rawPath);
+  });
+
+  app.get(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, async (req, res) => {
+    const params = req.params as unknown as { 0?: string; 1?: string };
+    return handleProjectRawGet(req, res, String(params[0] ?? ''), String(params[1] ?? ''));
   });
 
   // Explicitly do not grant CORS for powered previews. Same-origin subresource

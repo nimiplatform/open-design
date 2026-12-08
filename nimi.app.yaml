@@ -61,16 +61,7 @@ remote_access:
     - path: /api/projects/:id/files
       methods: [GET]
       kind: http
-    - path: /api/projects/:id/raw/:file
-      methods: [GET]
-      kind: http
-    - path: /api/projects/:id/raw/:dir/:file
-      methods: [GET]
-      kind: http
-    - path: /api/projects/:id/raw/:dir/:subdir/:file
-      methods: [GET]
-      kind: http
-    - path: /api/projects/:id/raw/:d1/:d2/:d3/:file
+    - path: /api/projects/:id/raw
       methods: [GET]
       kind: http
     - path: /api/projects/:id/events
@@ -111,7 +102,7 @@ build:
       payload_path: dist-electron-package/open-design-shell-darwin-arm64
       runtime_entry: payload/open-design-shell.app/Contents/MacOS/open-design-shell
     web:
-      build_command: pnpm run build:web:release
+      build_command: pnpm run build:web
       payload_path: dist-web
       runtime_entry: payload/index.html
 local_development:

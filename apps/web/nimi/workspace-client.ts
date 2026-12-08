@@ -105,8 +105,9 @@ export async function fetchProjectFileBlob(projectId: string, file: WorkspaceFil
   if (parts.some((v) => !v || v === '.' || v === '..' || v.includes('\\'))) {
     throw new Error('Invalid project file path');
   }
+  const params = new URLSearchParams({ path: parts.join('/') });
   const response = await fetch(
-    `/api/projects/${encodeURIComponent(projectId)}/raw/${parts.map(encodeURIComponent).join('/')}`,
+    `/api/projects/${encodeURIComponent(projectId)}/raw?${params.toString()}`,
     { signal },
   );
   if (!response.ok) {

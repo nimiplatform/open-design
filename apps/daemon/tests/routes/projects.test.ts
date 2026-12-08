@@ -2063,6 +2063,40 @@ describe('project locations routes', () => {
       ]),
     );
   });
+
+  it('serves deeply nested project files via GET /api/projects/:id/raw?path=... and rejects traversal', async () => {
+    const projectId = `proj-raw-query-${Date.now()}`;
+    const createResp = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: projectId,
+        name: 'Raw Query Fixture',
+        skillId: null,
+        designSystemId: null,
+      }),
+    });
+    expect(createResp.status).toBe(200);
+    const detail = (await (await fetch(`${baseUrl}/api/projects/${projectId}`)).json()) as {
+      resolvedDir: string;
+    };
+    const nestedFile = path.join(detail.resolvedDir, 'a', 'b', 'c', 'd', 'e', 'deep.html');
+    await mkdir(path.dirname(nestedFile), { recursive: true });
+    await writeFile(nestedFile, '<!doctype html><p>deep</p>');
+
+    const okResp = await fetch(
+      `${baseUrl}/api/projects/${projectId}/raw?path=${encodeURIComponent('a/b/c/d/e/deep.html')}`,
+    );
+    expect(okResp.status).toBe(200);
+    expect(await okResp.text()).toBe('<!doctype html><p>deep</p>');
+
+    for (const bad of ['', '../secret.txt', 'a/../deep.html', '/etc/passwd', 'a\\b\\deep.html']) {
+      const badResp = await fetch(
+        `${baseUrl}/api/projects/${projectId}/raw?path=${encodeURIComponent(bad)}`,
+      );
+      expect(badResp.status, `expected 400 for path=${bad}`).toBe(400);
+    }
+  });
 });
 
 async function withSandboxMode<T>(run: () => Promise<T>): Promise<T> {
