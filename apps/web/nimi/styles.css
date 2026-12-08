@@ -1,9 +1,33 @@
-@import '@nimiplatform/kit/ui/styles.css';
-@import '@nimiplatform/kit/ui/themes/light.css';
-@import '@nimiplatform/kit/ui/themes/nimi-accent.css';
 @import 'tailwindcss';
-@source '../../../node_modules/@nimiplatform/kit/dist/**/*.{js,mjs}';
 
 html, body, #root { height: 100%; margin: 0; }
 
 .od-nimi-workspace > .workspace-shell, .od-nimi-workspace > .app-shell { height: 100%; min-height: 0; }
+
+.od-nimi-desktop-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.35rem 0.75rem;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.od-nimi-model-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.od-nimi-model-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.od-nimi-model-slot-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  opacity: 0.8;
+}

@@ -1,16 +1,25 @@
 'use client';
 
-import React, { useEffect, useState, type ReactNode } from 'react';
-import { createDesktopNimiAppSession } from '@nimiplatform/kit/auth/app/desktop';
-import { NimiAppSessionProvider, NimiAppAccessGate } from '@nimiplatform/kit/auth/app';
-import { installNimiShellRuntimeBridge, invokeShell } from '@nimiplatform/kit/shell/renderer/bridge';
-import { NimiThemeProvider, TooltipProvider } from '@nimiplatform/kit/ui';
-import { NimiAppChrome } from '@nimiplatform/kit/ui/app-chrome';
-import manifest from '../../../package.json';
+import React, { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { getNimiShell } from '@nimiplatform/app-shell';
+import { initDesktopNimiShell, waitForDesktopWorkspaceReady } from '../../../nimi-desktop/shell-bootstrap';
+import type {} from './nimi-app-shell';
 
-installNimiShellRuntimeBridge();
-const session = createDesktopNimiAppSession();
-void session.start();
+function subscribeShell(listener: () => void): () => void {
+  if (typeof document === 'undefined') return () => {};
+  document.addEventListener('nimi:ready', listener);
+  document.addEventListener('nimi:state-change', listener);
+  document.addEventListener('nimi:scope-change', listener);
+  return () => {
+    document.removeEventListener('nimi:ready', listener);
+    document.removeEventListener('nimi:state-change', listener);
+    document.removeEventListener('nimi:scope-change', listener);
+  };
+}
+
+function isRuntimeConnected(): boolean {
+  return getNimiShell()?.snapshot.runtime.status === 'connected';
+}
 
 function ProjectWorkspace({ children, language }: { children: ReactNode; language: 'en' | 'zh' }) {
   const [attempt, setAttempt] = useState(0);
@@ -18,7 +27,7 @@ function ProjectWorkspace({ children, language }: { children: ReactNode; languag
   useEffect(() => {
     let current = true;
     setState('starting');
-    void invokeShell('open-design.workspace.ready').then(
+    void waitForDesktopWorkspaceReady().then(
       () => { if (current) setState('ready'); },
       () => { if (current) setState('failed'); },
     );
@@ -30,11 +39,17 @@ function ProjectWorkspace({ children, language }: { children: ReactNode; languag
 }
 
 export function DesktopSession({ children }: { children: ReactNode }) {
-  const language = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-  return <NimiThemeProvider accentPack="nimi-accent"><TooltipProvider><NimiAppSessionProvider session={session}>
+  initDesktopNimiShell();
+  const connected = useSyncExternalStore(subscribeShell, isRuntimeConnected, () => false);
+  const language = typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return (
     <div className="flex h-full min-h-0 flex-col">
-      <NimiAppChrome metadata={{ name: 'OpenDesign', version: manifest.version, license: manifest.license }} locale={language}/>
-      <NimiAppAccessGate title="OpenDesign" language={language}>{() => <ProjectWorkspace language={language}>{children}</ProjectWorkspace>}</NimiAppAccessGate>
+      <div className="od-nimi-desktop-bar">
+        <nimi-status-pill variant="compact" align="end" />
+      </div>
+      {connected
+        ? <ProjectWorkspace language={language}>{children}</ProjectWorkspace>
+        : <p role="status" className="p-4 text-sm opacity-75">{language === 'zh' ? '正在连接 Nimi 运行时…' : 'Connecting to Nimi runtime…'}</p>}
     </div>
-  </NimiAppSessionProvider></TooltipProvider></NimiThemeProvider>;
+  );
 }
