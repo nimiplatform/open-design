@@ -7135,7 +7135,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   // Preflight for the raw file route. Current artifact fetches are simple GETs
   // (no preflight needed), but an explicit handler future-proofs the route if
   // artifacts ever add custom request headers.
-  const handleProjectRawOptions = (req: express.Request, res: express.Response) => {
+  const handleProjectRawOptions = (req: Request, res: Response) => {
     if (req.headers.origin === 'null') {
       res.header('Access-Control-Allow-Origin', '*');
       res.header('Access-Control-Allow-Methods', 'GET');
@@ -7148,8 +7148,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   app.options(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, handleProjectRawOptions);
 
   const handleProjectRawGet = async (
-    req: express.Request,
-    res: express.Response,
+    req: Request,
+    res: Response,
     projectId: string,
     relPath: string,
   ) => {

@@ -4,6 +4,10 @@ import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  parseAppManifestV2,
+  projectShellBootstrapFromManifest,
+} from '@nimiplatform/app-tools/vite';
 
 // Daemon port the local Express server binds to (see apps/daemon/src/cli.ts). The
 // dev-all launcher overrides OD_PORT after probing for a free port; we read
@@ -201,6 +205,14 @@ const nextConfig: NextConfig = {
     // compiled client and need not retain source files to load this config.
     NEXT_PUBLIC_CMS_HOST_RELEASE: existsSync(resolve(WEB_ROOT, 'src/components/touchpoint-component.ts'))
       ? cmsHostReleaseFingerprint((file) => readFileSync(resolve(WORKSPACE_ROOT, file)))
+      : undefined,
+    NEXT_PUBLIC_NIMI_SHELL_BOOTSTRAP: existsSync(resolve(WORKSPACE_ROOT, 'nimi.app.yaml'))
+      ? JSON.stringify(
+          projectShellBootstrapFromManifest(
+            parseAppManifestV2(readFileSync(resolve(WORKSPACE_ROOT, 'nimi.app.yaml'), 'utf8')),
+            { carrier: 'native' },
+          ),
+        )
       : undefined,
   },
   allowedDevOrigins: configuredAllowedDevHosts(),
