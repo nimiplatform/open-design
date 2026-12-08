@@ -5,8 +5,10 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, ipcMain, Menu, protocol, session, webContents } from 'electron';
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
+import type { NimiElectronLocalAppTunnelProxy } from '@nimiplatform/kit/shell/electron/main';
 
 import type { OpenDesignWorkspace as Workspace } from './nimi-workspace.js';
+import type { OpenDesignTunnelForwarder } from './nimi-tunnel.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
 
@@ -31,19 +33,19 @@ process.on('uncaughtExceptionMonitor', reportStartupError);
 
 const {
   createNimiElectronAppChromeHost,
-  createNimiElectronAppChromeWindowOptions,
   isAllowedElectronRendererUrl,
   NIMI_ELECTRON_APP_ASSET_PROTOCOL_REGISTRATION,
   registerNimiElectronAppBridge,
 } = await import('@nimiplatform/kit/shell/electron/main');
 
 const { OpenDesignWorkspace } = await import('./nimi-workspace.js');
+const { createOpenDesignTunnelForwarder, OPEN_DESIGN_TUNNEL_ROUTES } = await import('./nimi-tunnel.js');
 const { createDesktopRuntime } = await import('@open-design/desktop/main').catch(error => { reportStartupError(error); throw error; });
 const { OD_PROTOCOL_REGISTRATION, registerOdProtocol } = await import('./protocol.js');
 let desktop: Awaited<ReturnType<typeof createDesktopRuntime>> | undefined;
 
 const APP_ID = 'io.github.nimiplatform.open-design';
-const NATIVE_BUNDLE_IDENTIFIER = "ai.nimi.apps.io.github.nimiplatform.open-design";
+const NATIVE_BUNDLE_IDENTIFIER = 'ai.nimi.apps.io.github.nimiplatform.open-design';
 const IS_PRODUCTION_BUNDLE = typeof __NIMI_ELECTRON_PRODUCTION__ !== 'undefined'
   && __NIMI_ELECTRON_PRODUCTION__;
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -53,6 +55,8 @@ if (IS_PRODUCTION_BUNDLE && !existsSync(appIconPath)) throw new Error('Packaged 
 const windowIcon = existsSync(appIconPath) ? appIconPath : undefined;
 const preloadPath = path.join(currentDir, 'preload.cjs');
 let workspace: Workspace | undefined;
+let tunnelForwarder: OpenDesignTunnelForwarder | undefined;
+let tunnelProxy: NimiElectronLocalAppTunnelProxy | undefined;
 const desktopAuth = randomBytes(32);
 const developmentRendererUrl = readDevelopmentRendererUrl();
 const packaged = IS_PRODUCTION_BUNDLE
@@ -60,19 +64,21 @@ const packaged = IS_PRODUCTION_BUNDLE
   : undefined;
 const rendererUrl = packaged?.origin || developmentRendererUrl;
 if (!rendererUrl) throw new Error('OpenDesign must be started by Nimi Home.');
-if (packaged) app.on('before-quit', packaged.stop);
 const allowedRendererUrls = [rendererUrl];
 let resettingRenderer = false;
 let quitting = false;
+let quitCleanupStarted = false;
+let cleanupBeforeQuit: (() => Promise<void>) | undefined;
 
-app.setName("OpenDesign");
+app.setName('OpenDesign');
 if (process.platform === 'win32') {
   app.setAppUserModelId(IS_PRODUCTION_BUNDLE ? NATIVE_BUNDLE_IDENTIFIER : `ai.nimi.dev.apps.${APP_ID}`);
 }
 const chromeHost = createNimiElectronAppChromeHost({
-  metadata: { name: "OpenDesign", version: appMetadata.version },
-  allowedRendererUrls, app,
-  appCommands: [{ id: 'app.nimi-account', menu: 'file', labels: { en: 'Nimi account', zh: 'Nimi 账号' } }],
+  metadata: { name: 'OpenDesign', version: appMetadata.version },
+  allowedRendererUrls,
+  titleBarStyle: 'native',
+  app,
   menu: { buildFromTemplate: template => Menu.buildFromTemplate(template as Electron.MenuItemConstructorOptions[]), setApplicationMenu: menu => Menu.setApplicationMenu(menu as Electron.Menu | null) },
 });
 protocol.registerSchemesAsPrivileged([OD_PROTOCOL_REGISTRATION, NIMI_ELECTRON_APP_ASSET_PROTOCOL_REGISTRATION]);
@@ -81,8 +87,24 @@ void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !IS_PRODUCTION_BUNDLE && windowIcon) app.dock?.setIcon(windowIcon);
   registerOdProtocol(() => rendererUrl);
   let startup: Promise<void> | undefined;
-  const stopWorkspace = () => { workspace?.stop(); workspace = undefined; startup = undefined; };
-  app.on('before-quit', stopWorkspace);
+  let tunnelGeneration = 0;
+  const stopTunnel = async () => {
+    tunnelGeneration += 1;
+    const activeProxy = tunnelProxy;
+    const activeForwarder = tunnelForwarder;
+    tunnelProxy = undefined;
+    tunnelForwarder = undefined;
+    await Promise.allSettled([
+      activeProxy ? activeProxy.close() : Promise.resolve(),
+      activeForwarder ? activeForwarder.close() : Promise.resolve(),
+    ]);
+  };
+  const stopWorkspace = async () => {
+    await stopTunnel();
+    workspace?.stop();
+    workspace = undefined;
+    startup = undefined;
+  };
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = details.requestHeaders;
     const frame = details.frame;
@@ -94,7 +116,7 @@ void app.whenReady().then(async () => {
     }
     callback({ requestHeaders: headers });
   });
-  registerNimiElectronAppBridge({
+  const bridge = registerNimiElectronAppBridge({
     chromeHost,
     appId: APP_ID,
     allowedRendererUrls,
@@ -112,16 +134,66 @@ void app.whenReady().then(async () => {
       if (workspace) return;
       const active = new OpenDesignWorkspace(() => desktop, desktopAuth);
       workspace = active;
-      startup = active.start(services, IS_PRODUCTION_BUNDLE ? path.join(process.resourcesPath, 'workspace') : appRoot, path.join(app.getPath('appData'), 'OpenDesign Nimi'), rendererUrl, IS_PRODUCTION_BUNDLE);
+      const generation = ++tunnelGeneration;
+      startup = active.start(
+        services,
+        IS_PRODUCTION_BUNDLE ? path.join(process.resourcesPath, 'workspace') : appRoot,
+        path.join(app.getPath('appData'), 'OpenDesign Nimi'),
+        rendererUrl,
+        IS_PRODUCTION_BUNDLE,
+      ).then(async () => {
+        if (workspace !== active || generation !== tunnelGeneration || !active.apiUrl) return;
+        let forwarder: OpenDesignTunnelForwarder | undefined;
+        try {
+          forwarder = await createOpenDesignTunnelForwarder({
+            targetOrigin: active.apiUrl.origin,
+            token: active.token,
+            routes: OPEN_DESIGN_TUNNEL_ROUTES,
+          });
+          if (workspace !== active || generation !== tunnelGeneration) {
+            await forwarder.close();
+            return;
+          }
+          tunnelForwarder = forwarder;
+          const activeForwarder = forwarder;
+          const proxy = await bridge.startLocalAppTunnel({
+            baseUrl: activeForwarder.baseUrl,
+            routes: OPEN_DESIGN_TUNNEL_ROUTES,
+            locationPolicy: 'strip',
+            onClosed: () => {
+              if (tunnelForwarder === activeForwarder) tunnelForwarder = undefined;
+              if (tunnelProxy === proxy) tunnelProxy = undefined;
+              void activeForwarder.close().catch(() => undefined);
+            },
+          });
+          if (workspace !== active || generation !== tunnelGeneration) {
+            await proxy.close();
+            if (tunnelForwarder === forwarder) tunnelForwarder = undefined;
+            await forwarder.close();
+            return;
+          }
+          tunnelProxy = proxy;
+        } catch (error) {
+          if (forwarder) {
+            if (tunnelForwarder === forwarder) tunnelForwarder = undefined;
+            await forwarder.close().catch(() => undefined);
+          }
+          console.warn('[OpenDesign tunnel]', error instanceof Error ? error.message : String(error));
+        }
+      });
       void startup.catch(error => {
         if (workspace === active) {
-          stopWorkspace();
+          void stopWorkspace();
           console.error('[OpenDesign workspace]', error instanceof Error ? error.message : String(error));
         }
       });
     },
-    onSessionInvalidated() { stopWorkspace(); resetAccountScopedRenderer(); },
+    onSessionInvalidated() { void stopWorkspace(); resetAccountScopedRenderer(); },
   });
+  cleanupBeforeQuit = async () => {
+    bridge.unregister();
+    await stopWorkspace();
+  };
   await createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createMainWindow();
@@ -131,13 +203,30 @@ void app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin' && !resettingRenderer && BrowserWindow.getAllWindows().length === 0) app.quit();
 });
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', (event) => {
+  if (quitting) return;
+  event.preventDefault();
+  if (quitCleanupStarted) return;
+  quitCleanupStarted = true;
+  void Promise.resolve()
+    .then(async () => {
+      if (cleanupBeforeQuit) await cleanupBeforeQuit();
+      if (packaged) packaged.stop();
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(`[OpenDesign quit] ${error instanceof Error ? error.message : String(error)}\n`);
+    })
+    .finally(() => {
+      quitting = true;
+      app.quit();
+    });
+});
 
 // A revoked/account-changed scope must not leave renderer timers or queued
 // promises alive to use the rebound Host. This does not run on normal renewal.
 function resetAccountScopedRenderer(): void {
   const windows = BrowserWindow.getAllWindows();
-  if (quitting || windows.length === 0) return;
+  if (quitting || quitCleanupStarted || windows.length === 0) return;
   resettingRenderer = true;
   try {
     const closing = desktop?.close();
@@ -162,7 +251,6 @@ async function createMainWindow(): Promise<void> {
       headers.set('X-Open-Design-Workspace', 'Bearer ' + workspace.token);
       return fetch(input, { ...init, headers, redirect: 'error' });
     },
-    mainWindowChrome: createNimiElectronAppChromeWindowOptions(),
     bindMainWindow: window => chromeHost.bindWindow(window),
     requestQuit: () => app.quit(),
   });

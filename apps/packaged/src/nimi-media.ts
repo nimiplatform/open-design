@@ -19,20 +19,67 @@ export async function generateDesignMedia(services: NimiElectronAppBusinessServi
   }
   signal.throwIfAborted();
   let spec: NimiLocalAppScenarioJobSpec;
+  let slotId: 'image' | 'video' | 'speech' | 'sfx' | 'music';
   if (input.surface === 'image') {
-    spec = { type: 'image-generate', prompt: input.prompt, negativePrompt: '', n: 1, size: input.resolution || '', aspectRatio: input.aspect || '',
-      quality: input.quality || '', style: '', referenceImages: [], ...(refs.length > 1 ? { referenceImageArtifactIds: refs } : {}), referenceImageArtifactId: refs.length === 1 ? refs[0]! : '', mask: '', responseFormat: '' };
+    slotId = 'image';
+    spec = {
+      type: 'image-generate',
+      prompt: input.prompt,
+      negativePrompt: '',
+      n: 1,
+      size: input.resolution || '',
+      aspectRatio: input.aspect || '',
+      quality: input.quality || '',
+      style: '',
+      ...(refs.length > 0 ? { inputs: refs.map((artifactId) => ({ role: 'reference' as const, ref: { artifactId }, mediaKind: 'image' as const })) } : {}),
+    };
   } else if (input.surface === 'video') {
-    spec = { type: 'video-generate', prompt: input.prompt, negativePrompt: '', mode: refs.length === 0 ? 't2v' : refs.length === 1 ? 'i2v-first-frame' : 'i2v-reference',
-      content: [{ type: 'text', role: 'prompt', text: input.prompt }, ...refs.map(artifactId => ({ type: 'artifact-ref' as const, role: refs.length === 1 ? 'first-frame' as const : 'reference-image' as const, artifactId }))],
-      options: { ratio: input.aspect || '', resolution: input.resolution || '', durationSec: input.length ?? input.duration } };
+    slotId = 'video';
+    spec = {
+      type: 'video-generate',
+      prompt: input.prompt,
+      negativePrompt: '',
+      mode: refs.length === 0 ? 't2v' : refs.length === 1 ? 'i2v-first-frame' : 'i2v-reference',
+      inputs: refs.map((artifactId) => ({
+        role: refs.length === 1 ? 'first_frame' as const : 'reference' as const,
+        ref: { artifactId },
+        mediaKind: 'image' as const,
+      })),
+      options: {
+        ratio: input.aspect || '',
+        resolution: input.resolution || '',
+        durationSeconds: input.length ?? input.duration,
+      },
+    };
   } else if (input.audioKind === 'speech') {
-    spec = { type: 'speech-synthesize', text: input.prompt, language: input.language || '', audioFormat: '', emotion: '', timingMode: 'none',
-      voiceRef: input.voice ? { type: 'preset', id: input.voice } : null, voiceRenderHints: null };
+    slotId = 'speech';
+    spec = {
+      type: 'speech-synthesize',
+      text: input.prompt,
+      language: input.language || '',
+      audioFormat: '',
+      emotion: '',
+      timingMode: 'none',
+      voiceRef: input.voice ? { type: 'preset', id: input.voice } : null,
+      voiceRenderHints: null,
+    };
   } else if (input.audioKind === 'sfx') {
-    spec = { type: 'sound-effect-generate', prompt: input.prompt, durationSeconds: input.duration, promptInfluence: input.promptInfluence, loop: input.loop };
+    slotId = 'sfx';
+    spec = {
+      type: 'sound-effect-generate',
+      prompt: input.prompt,
+      durationSeconds: input.duration,
+      promptInfluence: input.promptInfluence,
+      loop: input.loop,
+    };
   } else if (input.surface === 'audio') {
-    spec = { type: 'music-generate', prompt: input.prompt, lyrics: '', durationSeconds: input.duration };
+    slotId = 'music';
+    spec = {
+      type: 'music-generate',
+      prompt: input.prompt,
+      lyrics: '',
+      durationSeconds: input.duration,
+    };
   } else throw new Error('Unsupported media type');
 
   const scenarioTypes = {
@@ -42,13 +89,19 @@ export async function generateDesignMedia(services: NimiElectronAppBusinessServi
     'music-generate': ScenarioType.MUSIC_GENERATE,
     'sound-effect-generate': ScenarioType.SOUND_EFFECT_GENERATE,
   } as const;
-  const submitted = await services.ai.scenarioJobs.submit(spec, { clientSubmissionId: submissionId });
+  const submitted = await services.ai.scenarioJobs.submit(spec, {
+    clientSubmissionId: submissionId,
+    selection: { slotId },
+  });
   // The SDK observes the admitted job using both events and Get. Get also
   // advances acquisition of native-provider results after the first receipt.
   const result = await observeNimiRuntimeScenarioJob({
     ai: createNimiLocalAppRuntimeScenarioJobClient(services.ai),
-    jobId: submitted.job.jobId, scenarioType: scenarioTypes[spec.type],
-    signal, cancelSignal: signal, abortReason: 'OpenDesign task canceled',
+    jobId: submitted.job.jobId,
+    scenarioType: scenarioTypes[spec.type],
+    signal,
+    cancelSignal: signal,
+    abortReason: 'OpenDesign task canceled',
   });
   signal.throwIfAborted();
   const artifact = result.artifacts.find(item => item.mimeType.startsWith(input.surface + '/'));

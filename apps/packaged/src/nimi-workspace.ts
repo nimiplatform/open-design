@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { asNimiError } from '@nimiplatform/sdk';
-import { provideOpenDesign } from './nimi-integration.js';
 import { generateDesignMedia, type DesignMediaInput } from './nimi-media.js';
 import type { NimiLocalAppTextTurnInput } from '@nimiplatform/sdk/app';
 import type { NimiElectronAppBusinessServices } from '@nimiplatform/kit/shell/electron/main';
@@ -58,9 +57,6 @@ export class OpenDesignWorkspace {
       if (message.kind === 'ready' && message.url) {
         this.apiUrl = new URL(message.url);
         ready.resolve();
-        void provideOpenDesign(services, this, signal).catch(error => {
-          if (!signal.aborted) console.error('[OpenDesign companion]', error instanceof Error ? error.message : String(error));
-        });
         return;
       }
       if (message.kind === 'cancel') { calls.get(message.id)?.abort(); return; }
@@ -77,14 +73,17 @@ export class OpenDesignWorkspace {
           if (message.operation === 'render.slides') return native.renderSlides(message.input as Parameters<DesktopRuntime['renderSlides']>[0]);
         }
         if (message.operation === 'voice.options') {
-          const result = await services.aiConfig.listOptions({ kind: 'preset-voices' });
+          const result = await services.aiConfig.listOptions({ kind: 'preset-voices', slotId: 'speech' });
           active.throwIfAborted();
           if (result.kind !== 'preset-voices') throw new Error('Voice options unavailable');
           return { voices: result.options.map(({ voiceId, name, supportedLangs }) => ({ voiceId, name, supportedLangs })), truncated: result.truncated };
         }
         if (message.operation === 'design.turn') {
           const input = message.input as NimiLocalAppTextTurnInput;
-          return services.ai.scenario.execute({ type: 'text-generate', messages: input.messages, tools: input.tools, ...(input.maxTokens ? { maxTokens: input.maxTokens } : {}) }, { signal: active });
+          return services.ai.scenario.execute(
+            { type: 'text-generate', messages: input.messages, tools: input.tools, ...(input.maxTokens ? { maxTokens: input.maxTokens } : {}) },
+            { signal: active, selection: { slotId: 'main' } },
+          );
         }
         if (message.operation === 'media.generate') return generateDesignMedia(services, message.input as DesignMediaInput, active, message.id);
         throw new Error('Unsupported OpenDesign operation');
