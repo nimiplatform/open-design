@@ -93,7 +93,7 @@ jobs:
         id: matrix
         shell: bash
         run: |
-          matrix=$(jq -c '{include: [.targets[] | {target: ., runner: (if . == "desktop-universal" then "ubuntu-latest" elif . == "windows-x86_64" then "windows-latest" elif . == "macos-aarch64" then "macos-15" else error("unsupported target") end)}]}' .nimi-targets.json)
+          matrix=$(jq -c '{include: [.targets[] | select(. != "web") | {target: ., runner: (if . == "desktop-universal" then "ubuntu-latest" elif . == "windows-x86_64" then "windows-latest" elif . == "macos-aarch64" then "macos-15" else error("unsupported target") end)}]}' .nimi-targets.json)
           test "$(jq '.include | length' <<<"$matrix")" -gt 0
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
   build-target:
@@ -201,7 +201,6 @@ jobs:
             dist/nimi-app/*.target.json
             dist/nimi-app/*.app-info.json
             dist/nimi-app/*.candidate.json
-            dist/nimi-app/*-storefront-media.zip
           if-no-files-found: error
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -240,7 +239,7 @@ jobs:
               sleep 10
             done
           }
-          assets=(release-assets/*.nimiapp release-assets/*.app-info.json release-assets/*.candidate.json release-assets/*-storefront-media.zip)
+          assets=(release-assets/*.nimiapp release-assets/*.app-info.json release-assets/*.candidate.json)
           test "${#assets[@]}" -gt 0
           expected=$(printf '%s\n' "${assets[@]##*/}" | jq -R -s -c 'split("\n")[:-1] | sort')
           if release_id=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId 2>/dev/null); then
