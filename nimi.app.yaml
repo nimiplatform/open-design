@@ -1,34 +1,90 @@
-manifest_role: submitted-input
-profile: standalone
+schema_version: 2
 app_id: io.github.nimiplatform.open-design
 public_slug: open-design
-display_name: OpenDesign
-version: 0.27.3-nimi.4
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - native
+  - web
+locales:
+  en:
+    display_name: OpenDesign
+    summary: Create interactive prototypes, slide decks and media, then refine and export them from the same project.
+  zh:
+    display_name: OpenDesign
+    summary: 用对话确认设计方向，在同一个项目里修改文件、预览效果并导出作品。
+surface_tone: auto
 app_access:
   - runtime.consume
-  - integration.provide
-  - integration.consume
-capability_contract_refs:
-  - text.generate
-  - image.generate
-  - video.generate
-  - audio.synthesize
-  - audio.sound_effect.generate
-  - music.generate
-required_standardized_feature_refs: []
-local_development:
-  electron:
-    renderer_origin: http://127.0.0.1:1476
-    host_source_directory: apps/packaged/src
-  web:
-    command: pnpm run dev:web-renderer
-    origin: https://open-design.localhost:4496
-    redirect_uri: https://open-design.localhost:4496/
-    client_id: io.github.nimiplatform.open-design.web.dev
-    local:
-      origin: https://open-design-local.localhost:4497
-      redirect_uri: https://open-design-local.localhost:4497/
-      client_id: io.github.nimiplatform.open-design.web.dev
+  - remote.tunnel
+ai_slots:
+  - slot_id: main
+    capability_contract: text.generate
+    label: Design Model
+    description: Plan and edit design projects, slides, and interactive prototypes.
+    required: true
+  - slot_id: image
+    capability_contract: image.generate
+    label: Image Model
+    description: Generate illustrations and visual assets inside a project.
+  - slot_id: video
+    capability_contract: video.generate
+    label: Video Model
+    description: Generate short motion clips from prompts or reference frames.
+  - slot_id: speech
+    capability_contract: audio.synthesize
+    label: Speech Model
+    description: Generate spoken narration with preset voices.
+  - slot_id: sfx
+    capability_contract: audio.sound_effect.generate
+    label: Sound Effects Model
+    description: Generate sound effects for prototypes and presentations.
+  - slot_id: music
+    capability_contract: music.generate
+    label: Music Model
+    description: Compose background tracks for project media.
+remote_access:
+  mode: pc-app-tunnel
+  routes:
+    - path: /api/health
+      methods: [GET]
+      kind: http
+    - path: /api/projects
+      methods: [GET, POST]
+      kind: http
+    - path: /api/projects/:id/conversations
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/conversations/:conversationId/messages
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/files
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/raw/:file
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/raw/:dir/:file
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/raw/:dir/:subdir/:file
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/raw/:d1/:d2/:d3/:file
+      methods: [GET]
+      kind: http
+    - path: /api/projects/:id/events
+      methods: [GET]
+      kind: http
+    - path: /api/runs
+      methods: [POST]
+      kind: http
+    - path: /api/runs/:id
+      methods: [GET]
+      kind: http
+    - path: /api/runs/:id/cancel
+      methods: [POST]
+      kind: http
 storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:
@@ -41,9 +97,31 @@ storage_policy:
     - path_pattern: User-selected project and export folders
       purpose: Imported workspaces and files saved by the user
       expected_size_band: Varies with project size and export format
+build:
+  output_dir: dist-web
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      build_command: pnpm run build:electron:windows
+      payload_path: dist-electron-package/open-design-shell-win32-x64
+      runtime_entry: payload/open-design-shell.exe
+    macos-aarch64:
+      build_command: pnpm run build:electron:macos
+      payload_path: dist-electron-package/open-design-shell-darwin-arm64
+      runtime_entry: payload/open-design-shell.app/Contents/MacOS/open-design-shell
+    web:
+      build_command: pnpm run build:web:release
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:1476
+    host_source_directory: apps/packaged/src
+  web:
+    command: pnpm run dev:web-renderer
 metadata:
   author: Open Design contributors and Nimi adaptation contributors
-  summary: Create interactive prototypes, slide decks and media, then refine and export them from the same project.
   homepage_url: https://github.com/nimiplatform/open-design
   support_url: https://github.com/nimiplatform/open-design/issues
   icon: assets/storefront/icon.png
@@ -62,9 +140,7 @@ metadata:
       surface_tone: dark
     locales:
       en:
-        display_name: OpenDesign
         tagline: Turn a design brief into an editable project.
-        summary: Describe an idea, refine it in conversation and preview the files alongside your brief.
         highlights:
           - id: design
             title: Create from a brief
@@ -79,9 +155,7 @@ metadata:
             description: Create slides from a bundled design template and review each page in the project.
             showcase_id: slides
       zh:
-        display_name: OpenDesign
         tagline: 从一段设计简报，做到一份可编辑的作品。
-        summary: 用对话确认设计方向，在同一个项目里修改文件、预览效果并导出作品。
         highlights:
           - id: design
             title: 按简报创作
@@ -107,9 +181,23 @@ metadata:
           x: 0.73
           y: 0.48
         alt:
-          en: An exhibition invitation made in OpenDesign
-          zh: 用 OpenDesign 制作的展览邀请函
+          en: A botanical print on layered paper proofs against a pine-green studio table
+          zh: 深绿色工作台右侧叠放着带叶脉图案的纸样
       showcase:
+        - id: companion
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          title:
+            en: Review a poster from your browser
+            zh: 在浏览器查看海报
+          caption:
+            en: A brief sent to the PC workspace produced an editable botanical workshop poster. Its HTML preview and conversation are shown together.
+            zh: 从网页发送简报后，主电脑生成了《叶脉手记》植物拓印课海报。设计对话和 HTML 预览可在同一项目中查看。
+          alt:
+            en: OpenDesign's browser workspace with a design brief beside a botanical poster preview
+            zh: 网页工作区中，植物拓印课的设计简报与海报预览并列显示
+          default: assets/storefront/companion.webp
         - id: workspace
           kind: poster
           target_carrier: desktop
