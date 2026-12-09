@@ -111,6 +111,10 @@ local_development:
     host_source_directory: apps/packaged/src
   web:
     command: pnpm run dev:web-renderer
+    local:
+      origin: https://open-design-local.localhost:4497
+      redirect_uri: https://open-design-local.localhost:4497/
+      client_id: io.github.nimiplatform.open-design.web.dev
 metadata:
   author: Open Design contributors and Nimi adaptation contributors
   homepage_url: https://github.com/nimiplatform/open-design
