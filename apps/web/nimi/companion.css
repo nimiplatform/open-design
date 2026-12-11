@@ -11,7 +11,7 @@
   background: var(--od-paper);
   font: 1rem/1.55 "Segoe UI", system-ui, sans-serif;
 }
-.od-companion-head, .od-brand, .od-account, .od-companion-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+.od-companion-head, .od-brand, .od-companion-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
 .od-companion-head { justify-content: space-between; padding-bottom: 1.1rem; margin-bottom: 1.4rem; border-bottom: 1px solid var(--od-line); }
 .od-brand img { border-radius: .55rem; }
 .od-brand h1 { margin: 0; font-size: 1.6rem; font-weight: 650; letter-spacing: -.04em; }
@@ -22,7 +22,7 @@
   min-height: 2.6rem; max-width: 100%; padding: .45rem .72rem; border: 1px solid var(--od-line);
   border-radius: .45rem; background: var(--od-paper); color: var(--od-ink); font: inherit;
 }
-.od-models, .od-companion-toolbar > button, .od-companion-columns button {
+.od-companion-toolbar > button, .od-companion-columns button {
   min-height: 2.6rem; padding: .5rem .85rem; border: 1px solid var(--od-line); border-radius: .45rem; background: var(--od-paper);
   color: var(--od-ink); font-weight: 600; cursor: pointer;
 }
@@ -40,10 +40,9 @@
 .od-companion-columns iframe { width: 100%; height: clamp(21rem, 48vh, 34rem); border: 1px solid var(--od-line); background: white; }
 .od-companion-columns img, .od-companion-columns video { max-width: 100%; }
 .od-companion-columns a { text-decoration: underline; }
-.od-model-panel { max-width: 50rem; margin: 0 0 1.3rem; }
 .od-progress { margin-inline: .25rem; }
 .od-companion [role="alert"] { color: #a33529; margin-block: .75rem; }
-@media (max-width: 48rem) { .od-companion-columns { grid-template-columns: 1fr; } .od-account { justify-content: end; } }
+@media (max-width: 48rem) { .od-companion-columns { grid-template-columns: 1fr; } }
 @media (prefers-color-scheme: dark) {
   .od-companion { --od-ink: #deebe1; --od-muted: #b4c5bb; --od-line: #4f645b; --od-panel: #26362f; --od-paper: #1b2822; }
   .od-companion [role="alert"] { color: #ffad9e; }

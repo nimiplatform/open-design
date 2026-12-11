@@ -204,7 +204,6 @@ import {
 import type { ModelCapabilityTag } from './modelCapabilityTags';
 import { LanguageMenu } from './LanguageMenu';
 import { IntegrationsView, type IntegrationTab } from './IntegrationsView';
-import { InlineModelSwitcher } from './InlineModelSwitcher';
 import { type EntrySettingsSection } from './EntrySettingsMenu';
 import { NewProjectModal } from './NewProjectModal';
 import { ExtensionsMarketplace } from './PluginsView';
@@ -2113,23 +2112,6 @@ export function EntryShell({
     );
   }
 
-  const homeExecutionSwitcher = (
-    <InlineModelSwitcher
-      compact
-      config={config}
-      agents={agents}
-      providerModelsCache={activeProviderModelsCache}
-      onProviderModelsCacheChange={activeSetProviderModelsCache}
-      daemonLive={daemonLive}
-      onModeChange={onModeChange}
-      onAgentChange={onAgentChange}
-      onAgentModelChange={onAgentModelChange}
-      onApiProtocolChange={onApiProtocolChange}
-      onApiModelChange={onApiModelChange}
-      onOpenSettings={onOpenSettings}
-    />
-  );
-
   // Everything a HomeView needs except which surface it is on. Home renders
   // one as the page; the community view docks a second at its bottom, and both
   // must submit through the SAME handlers — a docked composer that created
@@ -2290,7 +2272,6 @@ export function EntryShell({
                    was taken out (OPEND-2793) until phase three gives it a
                    template-bound shape. */
                 promptHandoff={homePromptHandoff}
-                executionSwitcher={view === 'home' ? homeExecutionSwitcher : undefined}
               />
             </div>
             <div data-testid="entry-view-projects" data-active={view === 'projects' ? 'true' : 'false'} {...inactiveViewProps(view === 'projects')}>

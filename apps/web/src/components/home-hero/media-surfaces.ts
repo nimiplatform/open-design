@@ -14,8 +14,6 @@ import {
 } from '../../media/models';
 
 export type HomeComposerMediaSurface = 'image' | 'video' | 'hyperframes' | 'audio';
-export const ELEVENLABS_DEFAULT_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
-export const ELEVENLABS_DEFAULT_VOICE_LABEL = 'Rachel (default)';
 
 export interface HomeMediaComposerState {
   surface: HomeComposerMediaSurface;
@@ -50,8 +48,8 @@ export function buildHomeMediaComposer(
   seedInputs: Record<string, unknown> = {},
   voiceOptions: Array<{ voiceId: string; name: string }> = [],
   options: {
-    elevenLabsVoiceWarning?: string | null;
-    elevenLabsVoicesLoading?: boolean;
+    speechVoiceWarning?: string | null;
+    speechVoicesLoading?: boolean;
     imageModels?: MediaModel[];
   } = {},
 ): HomeMediaComposerState {
@@ -90,8 +88,8 @@ export function normalizeHomeMediaInputs(
     const ratio = validOption(stringValue(raw.ratio) || stringValue(raw.aspect), MEDIA_ASPECTS, '16:9');
     return {
       mediaKind: 'image',
-      subject: stringValue(raw.subject) || 'a premium product concept',
-      style: stringValue(raw.style) || 'premium product-studio, elegant composition, refined lighting, restrained color',
+      subject: stringValue(raw.subject),
+      style: stringValue(raw.style),
       aspect: ratio,
       template: validTemplateId(surface, stringValue(raw.template), promptTemplates),
       designSystem: stringValue(raw.designSystem) || 'the active project design system',
@@ -104,8 +102,8 @@ export function normalizeHomeMediaInputs(
     const ratio = validOption(stringValue(raw.ratio) || stringValue(raw.aspect), MEDIA_ASPECTS, '16:9');
     return {
       mediaKind: 'video',
-      subject: stringValue(raw.subject) || 'a premium product launch moment',
-      style: stringValue(raw.style) || 'cinematic product-studio, elegant motion, refined lighting, restrained pacing',
+      subject: stringValue(raw.subject),
+      style: stringValue(raw.style),
       aspect: ratio,
       template: validTemplateId(surface, stringValue(raw.template), promptTemplates),
       designSystem: stringValue(raw.designSystem) || 'the active project design system',
@@ -125,8 +123,8 @@ export function normalizeHomeMediaInputs(
     const ratio = validOption(stringValue(raw.ratio) || stringValue(raw.aspect), MEDIA_ASPECTS, '16:9');
     return {
       mediaKind: 'video',
-      subject: stringValue(raw.subject) || 'a premium product motion concept',
-      style: stringValue(raw.style) || 'premium kinetic typography, elegant transitions, restrained motion language',
+      subject: stringValue(raw.subject),
+      style: stringValue(raw.style),
       aspect: ratio,
       template: validTemplateId(surface, stringValue(raw.template), promptTemplates),
       model: 'hyperframes-html',
@@ -138,25 +136,25 @@ export function normalizeHomeMediaInputs(
   const audioType = validOption(stringValue(raw.audioType), audioKinds(), 'speech') as AudioKind;
   const model = validOption(
     stringValue(raw.model),
-    homeAudioModels(audioType).map((m) => m.id),
-    defaultHomeAudioModel(audioType),
+    AUDIO_MODELS_BY_KIND[audioType].map((m) => m.id),
+    DEFAULT_AUDIO_MODEL[audioType],
   );
-  const source = audioType === 'sfx'
-    ? stringValue(raw.prompt) || stringValue(raw.text) || stringValue(raw.subject) || 'a crisp product notification sound'
-    : stringValue(raw.text) || stringValue(raw.subject) || 'the user\'s brief';
+  const source = audioType === 'speech'
+    ? stringValue(raw.text) || stringValue(raw.subject)
+    : stringValue(raw.prompt) || stringValue(raw.subject) || stringValue(raw.text);
   return {
     mediaKind: 'audio',
     subject: source,
-    ...(audioType === 'sfx'
+    ...(audioType !== 'speech'
       ? { prompt: source }
       : { text: source }),
-    style: stringValue(raw.style) || 'polished, restrained, brand-ready',
+    style: stringValue(raw.style),
     aspect: validOption(stringValue(raw.aspect), MEDIA_ASPECTS, '16:9'),
     audioType,
     model,
     duration: validAudioDuration(audioType, raw.duration),
-    ...(model === 'audio.synthesize'
-      ? { voice: normalizedElevenLabsVoice(stringValue(raw.voice), voiceOptions) }
+    ...(model === DEFAULT_AUDIO_MODEL.speech
+      ? { voice: normalizedVoice(stringValue(raw.voice), voiceOptions) }
       : {}),
   };
 }
@@ -235,7 +233,7 @@ function fieldsForSurface(
   surface: HomeComposerMediaSurface,
   inputs: Record<string, unknown>,
   voiceOptions: Array<{ voiceId: string; name: string }>,
-  options: { elevenLabsVoiceWarning?: string | null; elevenLabsVoicesLoading?: boolean },
+  options: { speechVoiceWarning?: string | null; speechVoicesLoading?: boolean },
   imageModels: MediaModel[] = IMAGE_MODELS,
 ): InputFieldSpec[] {
   if (surface === 'image') {
@@ -263,49 +261,41 @@ function fieldsForSurface(
   }
 
   const audioType = (stringValue(inputs.audioType) || 'speech') as AudioKind;
-  const model = stringValue(inputs.model) || defaultHomeAudioModel(audioType);
-  const audioModels = homeAudioModels(audioType);
+  const model = stringValue(inputs.model) || DEFAULT_AUDIO_MODEL[audioType];
+  const audioModels = AUDIO_MODELS_BY_KIND[audioType];
   const fields: InputFieldSpec[] = [
-    audioType === 'sfx'
-      ? stringField('prompt', 'Prompt', 'Describe the sound effect')
+    audioType !== 'speech'
+      ? stringField('prompt', 'Prompt', audioType === 'music' ? 'Describe the music' : 'Describe the sound effect')
       : stringField('text', 'Text', 'Text to turn into audio'),
     selectField('audioType', 'Audio type', audioKinds(), {
       speech: 'Speech',
       sfx: 'Sound effect',
+      music: 'Music',
     }),
     selectField('model', 'Model', audioModels.map((m) => m.id), modelLabels(audioModels)),
     selectField('duration', 'Duration', audioDurationsForKind(audioType).map(String), secondsLabels(audioDurationsForKind(audioType))),
   ];
-  if (model === 'audio.synthesize') {
-    const voices = homeElevenLabsVoiceOptions(voiceOptions);
+  if (model === DEFAULT_AUDIO_MODEL.speech && (voiceOptions.length || options.speechVoiceWarning || options.speechVoicesLoading)) {
+    const voices = voiceOptions;
     fields.push(withPopoverNote(
       selectField('voice', 'Voice', voices.map((voice) => voice.voiceId), voiceLabels(voices), undefined),
-      options.elevenLabsVoiceWarning
-        ?? (options.elevenLabsVoicesLoading && voiceOptions.length === 0
-          ? 'Loading configured ElevenLabs voices...'
+      options.speechVoiceWarning
+        ?? (options.speechVoicesLoading && voiceOptions.length === 0
+          ? 'Loading voices…'
           : null),
-      options.elevenLabsVoiceWarning ? 'warning' : 'info',
+      options.speechVoiceWarning ? 'warning' : 'info',
     ));
   }
   return fields;
 }
 
 function queryTemplateForSurface(surface: HomeComposerMediaSurface, inputs: Record<string, unknown>): string {
-  // No ratio / duration / model / resolution / voice slots — those are asked
-  // for by the agent during the run rather than baked into the prompt body.
-  if (surface === 'image') {
-    return 'Create a premium product-studio image using {{designSystem}}: elegant composition, refined lighting, restrained color, rich material detail, and commercial campaign-level polish.';
-  }
-  if (surface === 'video') {
-    return 'Create a premium product-studio video using {{designSystem}}: cinematic product pacing, elegant motion, refined lighting, and a polished launch-film feel.';
-  }
-  if (surface === 'hyperframes') {
-    return 'Create a premium product-studio HyperFrames video: refined kinetic typography, elegant transitions, restrained motion language, and studio-grade timing.';
-  }
-  if (stringValue(inputs.audioType) === 'sfx') {
-    return 'Create premium product-studio audio from {{prompt}}: crisp, elegant, memorable, and brand-ready.';
-  }
-  return 'Create premium product-studio audio from {{text}}: polished, restrained, clear, and brand-ready.';
+  if (surface === 'image') return 'Create an image for the brief using {{designSystem}}.';
+  if (surface === 'video') return 'Create a video for the brief using {{designSystem}}.';
+  if (surface === 'hyperframes') return 'Build the requested animation with HyperFrames.';
+  if (inputs.audioType === 'sfx') return 'Create the sound effect described in {{prompt}}.';
+  if (inputs.audioType === 'music') return 'Compose music for {{prompt}}.';
+  return 'Read {{text}} aloud.';
 }
 
 function defaultInputsForSurface(
@@ -336,7 +326,7 @@ function defaultInputsForSurface(
   if (surface === 'hyperframes') {
     return { template: firstTemplateId(surface, promptTemplates), model: 'hyperframes-html', ratio: '16:9', duration: 10 };
   }
-  return { text: 'the user\'s brief', audioType: 'speech', model: defaultHomeAudioModel('speech'), duration: 10 };
+  return { text: '', audioType: 'speech', model: DEFAULT_AUDIO_MODEL.speech, duration: 10 };
 }
 
 function stringField(name: string, label: string, placeholder?: string): InputFieldSpec {
@@ -418,7 +408,7 @@ function voiceLabels(voices: Array<{ voiceId: string; name: string }>): Record<s
 }
 
 function audioKinds(): AudioKind[] {
-  return ['speech', 'sfx'];
+  return ['speech', 'sfx', 'music'];
 }
 
 function audioDurationsForKind(kind: AudioKind): number[] {
@@ -435,30 +425,11 @@ function validAudioDuration(kind: AudioKind, raw: unknown): number {
   return 10;
 }
 
-function homeAudioModels(kind: AudioKind) {
-  if (kind === 'music') return [];
-  return AUDIO_MODELS_BY_KIND[kind];
-}
-
-function defaultHomeAudioModel(kind: AudioKind): string {
-  return homeAudioModels(kind).find((model) => model.default)?.id
-    ?? homeAudioModels(kind)[0]?.id
-    ?? DEFAULT_AUDIO_MODEL.speech;
-}
-
-function homeElevenLabsVoiceOptions(
-  voices: Array<{ voiceId: string; name: string }>,
-): Array<{ voiceId: string; name: string }> {
-  return voices;
-}
-
-function normalizedElevenLabsVoice(
+function normalizedVoice(
   rawVoice: string,
   voices: Array<{ voiceId: string; name: string }>,
 ): string {
-  if (voices.length === 0) return rawVoice;
-  if (voices.some((voice) => voice.voiceId === rawVoice)) return rawVoice;
-  return voices[0]?.voiceId ?? '';
+  return voices.some((voice) => voice.voiceId === rawVoice) ? rawVoice : '';
 }
 
 function validOption<T extends string>(

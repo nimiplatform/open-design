@@ -3,7 +3,6 @@
 import React, { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { getNimiShell } from '@nimiplatform/app-shell';
 import { initDesktopNimiShell, waitForDesktopWorkspaceReady } from '../../../nimi-desktop/shell-bootstrap';
-import type {} from './nimi-app-shell';
 
 function subscribeShell(listener: () => void): () => void {
   if (typeof document === 'undefined') return () => {};
@@ -44,12 +43,9 @@ export function DesktopSession({ children }: { children: ReactNode }) {
   const language = typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="od-nimi-desktop-bar">
-        <nimi-status-pill variant="compact" align="end" />
-      </div>
       {connected
         ? <ProjectWorkspace language={language}>{children}</ProjectWorkspace>
-        : <p role="status" className="p-4 text-sm opacity-75">{language === 'zh' ? '正在连接 Nimi 运行时…' : 'Connecting to Nimi runtime…'}</p>}
+        : <p role="status" className="p-4 text-sm opacity-75">{language === 'zh' ? '正在连接工作区…' : 'Connecting to your workspace…'}</p>}
     </div>
   );
 }

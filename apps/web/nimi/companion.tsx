@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { getNimiShell, waitForNimiShell, type NimiShellElement } from '@nimiplatform/app-shell';
+import { getNimiShell, waitForNimiShell } from '@nimiplatform/app-shell';
 import {
   createPersonalProject,
   fetchProjectFileBlob,
@@ -13,139 +13,86 @@ import {
   type WorkspaceMessage,
   type WorkspaceProject,
 } from './workspace-client';
-import { OpenDesignModelConfig } from './model-config';
-import type {} from './nimi-app-shell';
 
-function isShellAuthorized(shell: NimiShellElement | null): boolean {
-  if (!shell) return false;
-  const snapshot = shell.snapshot;
-  return (
-    snapshot.identity.status === 'signed-in'
-    && !snapshot.pendingRevocation
-    && snapshot.webView !== null
-  );
-}
-
-function isShellConnected(shell: NimiShellElement | null): boolean {
-  return isShellAuthorized(shell) && shell?.snapshot.runtime.status === 'connected';
+function currentView() {
+  const snapshot = getNimiShell()?.snapshot;
+  return snapshot?.identity.status === 'signed-in' && !snapshot.pendingRevocation
+    ? snapshot.webView?.viewKey ?? null
+    : null;
 }
 
 export function OpenDesignCompanion() {
+  const [view, setView] = useState(currentView);
+  const [connected, setConnected] = useState(() => getNimiShell()?.snapshot.runtime.status === 'connected');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const sync = () => {
+      setView(currentView());
+      setConnected(getNimiShell()?.snapshot.runtime.status === 'connected');
+    };
+    const revoke = () => setView(null);
+    for (const event of ['nimi:ready', 'nimi:state-change', 'nimi:scope-change']) {
+      document.addEventListener(event, sync, { signal });
+    }
+    window.addEventListener('nimi:revoked', revoke, { signal });
+    void waitForNimiShell({ signal }).then((shell) => {
+      if (signal.aborted) return;
+      shell.addEventListener('nimi:revoked', revoke, { signal });
+      sync();
+    }, () => {});
+    return () => controller.abort();
+  }, []);
+
+  // A reconnect keeps the unsent brief. An account change releases the entire
+  // workspace, including pending requests and private file previews.
+  return view ? <ProjectWorkspace key={view} connected={connected} /> : null;
+}
+
+function ProjectWorkspace({ connected }: { connected: boolean }) {
   const zh = navigator.language.toLowerCase().startsWith('zh');
   const label = (en: string, cn: string) => (zh ? cn : en);
-  const [authorized, setAuthorized] = useState(() => isShellAuthorized(getNimiShell()));
-  const [connected, setConnected] = useState(() => isShellConnected(getNimiShell()));
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
   const [project, setProject] = useState('');
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [messages, setMessages] = useState<WorkspaceMessage[]>([]);
-  const [draft, setDraft] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = drafts[project] ?? '';
   const [name, setName] = useState('');
   const [run, setRun] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{ url: string; file: WorkspaceFile } | null>(null);
-  const [models, setModels] = useState(false);
-  const previewUrlRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    previewUrlRef.current = preview?.url ?? null;
-    return () => {
-      if (preview) {
-        URL.revokeObjectURL(preview.url);
-        if (previewUrlRef.current === preview.url) {
-          previewUrlRef.current = null;
-        }
-      }
-    };
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => {
+    if (preview) URL.revokeObjectURL(preview.url);
   }, [preview]);
 
   useEffect(() => {
-    let disposed = false;
-    let attachedShell: NimiShellElement | null = null;
-    const controller = new AbortController();
-
-    const clearPrivateState = () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = null;
-      }
-      setProjects([]);
-      setProject('');
-      setFiles([]);
-      setMessages([]);
-      setDraft('');
-      setName('');
-      setRun('');
-      setPreview(null);
-      setError('');
-      setModels(false);
-    };
-
-    const sync = () => {
-      if (disposed) return;
-      const shell = getNimiShell();
-      const nextAuthorized = isShellAuthorized(shell);
-      setAuthorized(nextAuthorized);
-      setConnected(isShellConnected(shell));
-      if (!nextAuthorized) {
-        clearPrivateState();
-      }
-    };
-
-    const onRevoked = () => {
-      if (disposed) return;
-      setAuthorized(false);
-      setConnected(false);
-      clearPrivateState();
-    };
-
-    document.addEventListener('nimi:ready', sync);
-    document.addEventListener('nimi:state-change', sync);
-    document.addEventListener('nimi:scope-change', sync);
-    document.addEventListener('nimi:revoked', onRevoked);
-    window.addEventListener('nimi:revoked', onRevoked);
-    void waitForNimiShell({ signal: controller.signal }).then((shell) => {
-      if (disposed) return;
-      attachedShell = shell;
-      shell.addEventListener('nimi:revoked', onRevoked);
-      sync();
-    }, () => {});
-    return () => {
-      disposed = true;
-      controller.abort();
-      document.removeEventListener('nimi:ready', sync);
-      document.removeEventListener('nimi:state-change', sync);
-      document.removeEventListener('nimi:scope-change', sync);
-      document.removeEventListener('nimi:revoked', onRevoked);
-      window.removeEventListener('nimi:revoked', onRevoked);
-      attachedShell?.removeEventListener('nimi:revoked', onRevoked);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!connected || !authorized) return;
+    if (!connected) return;
     const controller = new AbortController();
     void listPersonalProjects(controller.signal).then((rows) => {
       if (controller.signal.aborted) return;
-      setError('');
       setProjects(rows);
       setProject((current) => (rows.some((p) => p.id === current) ? current : rows[0]?.id || ''));
     }).catch((e) => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
     });
     return () => controller.abort();
-  }, [authorized, connected, reload]);
+  }, [connected, reload]);
 
   useEffect(() => {
-    if (!project) {
-      setFiles([]);
-      setMessages([]);
-      setPreview(null);
-      return;
-    }
-    if (!connected || !authorized) return;
+    setFiles([]);
+    setMessages([]);
+    setPreview(null);
+    setRun('');
+  }, [project]);
+
+  useEffect(() => {
+    if (!project || !connected) return;
     const controller = new AbortController();
     void Promise.all([
       listProjectFiles(project, controller.signal),
@@ -158,14 +105,15 @@ export function OpenDesignCompanion() {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
     });
     return () => controller.abort();
-  }, [authorized, connected, project, reload]);
+  }, [connected, project, reload]);
 
   useEffect(() => {
-    if (!run || !connected || !authorized || !project) return;
+    if (!run || !connected || !project) return;
     const controller = new AbortController();
     void (async () => {
       while (!controller.signal.aborted) {
         const result = await getDesignRunStatus(run, controller.signal);
+        if (controller.signal.aborted) return;
         if (['succeeded', 'failed', 'canceled'].includes(result.status)) {
           if (result.status === 'failed') {
             setError(label('Design run failed. See the conversation on your PC.', '设计任务失败，请查看主 PC 上的对话。'));
@@ -183,25 +131,27 @@ export function OpenDesignCompanion() {
       }
     });
     return () => controller.abort();
-  }, [authorized, connected, project, run]);
+  }, [connected, project, run]);
 
-  async function act(fn: () => Promise<void>) {
-    if (!connected || !authorized || busy) return;
+  async function act(fn: (signal: AbortSignal) => Promise<void>) {
+    if (!connected || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(true);
     setError('');
     try {
-      await fn();
+      await fn(controller.signal);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
     } finally {
+      pending.current = null;
       setBusy(false);
     }
   }
 
-  async function open(file: WorkspaceFile) {
-    if (!project || !isShellAuthorized(getNimiShell())) return;
-    const blob = await fetchProjectFileBlob(project, file);
-    if (!isShellAuthorized(getNimiShell())) return;
+  async function open(file: WorkspaceFile, signal: AbortSignal) {
+    const blob = await fetchProjectFileBlob(project, file, signal);
+    signal.throwIfAborted();
     setPreview({ file, url: URL.createObjectURL(blob) });
   }
 
@@ -212,23 +162,10 @@ export function OpenDesignCompanion() {
           <img src="/app-icon.png" alt="" width="36" height="36" />
           <h1>OpenDesign</h1>
         </div>
-        <div className="od-account">
-          {authorized && (
-            <button type="button" className="od-models" aria-expanded={models} onClick={() => setModels(!models)}>
-              {label('Model settings', '模型设置')}
-            </button>
-          )}
-          <nimi-status-pill variant="pill" align="end" />
-        </div>
       </header>
-      {authorized && models && (
-        <section className="od-model-panel" aria-label={label('Model settings', '模型设置')}>
-          <OpenDesignModelConfig />
-        </section>
-      )}
       {!connected && (
         <p role="status">
-          {label('Disconnected. Reconnect to your PC OpenDesign workspace to continue.', '连接已断开。重连主 PC 上的 OpenDesign 工作区后可继续编辑。')}
+          {label('You can keep writing. Reconnect to your PC to send the brief.', '可继续编辑简报。重新连接主电脑后即可发送。')}
         </p>
       )}
       {error && (
@@ -236,13 +173,12 @@ export function OpenDesignCompanion() {
           {error}{' '}
           {/AI_CONFIG|MODEL_UNCONFIGURED/i.test(error) && (
             <button type="button" onClick={() => getNimiShell()?.openModelDrawer('main')}>
-              {label('Open model settings', '打开模型设置')}
+              {label('Choose a design model', '选择设计模型')}
             </button>
           )}
         </p>
       )}
-      {authorized && (
-        <div className="od-companion-toolbar">
+      <div className="od-companion-toolbar">
         <label>
           {label('Project', '项目')}
           <select
@@ -250,9 +186,7 @@ export function OpenDesignCompanion() {
             disabled={!connected || busy || !!run}
             onChange={(e) => {
               setProject(e.target.value);
-              setFiles([]);
-              setMessages([]);
-              setPreview(null);
+              setError('');
             }}
           >
             {projects.length === 0 && <option value="">{label('No projects yet', '暂无项目')}</option>}
@@ -271,20 +205,19 @@ export function OpenDesignCompanion() {
         <button
           type="button"
           disabled={!connected || !name.trim() || busy || !!run}
-          onClick={() => void act(async () => {
-            const p = await createPersonalProject(name.trim());
+          onClick={() => void act(async (signal) => {
+            const p = await createPersonalProject(name.trim(), signal);
+            signal.throwIfAborted();
             setProjects((prev) => [p, ...prev]);
             setProject(p.id);
             setName('');
-            setPreview(null);
             setReload((n) => n + 1);
           })}
         >
           {label('Create project', '创建项目')}
         </button>
-        </div>
-      )}
-      {authorized && project && (
+      </div>
+      {project && (
         <section className="od-companion-columns">
           <div>
             <h2>{label('Design conversation', '设计对话')}</h2>
@@ -292,7 +225,7 @@ export function OpenDesignCompanion() {
               {!messages.length && <p className="od-empty">{label('Send a brief to start designing.', '发送一段简报，开始设计。')}</p>}
               {messages.map((m, i) => (
                 <p className="od-message" key={i}>
-                  <strong>{m.role === 'user' ? label('You', '你') : 'Nimi'}</strong>
+                  <strong>{m.role === 'user' ? label('You', '你') : 'OpenDesign'}</strong>
                   <br />
                   {m.content.replace(/^<od-title>[^<]*<\/od-title>\s*/u, '')}
                 </p>
@@ -304,18 +237,23 @@ export function OpenDesignCompanion() {
                 placeholder={label('Describe what to create or change…', '描述想创作的内容或需要修改的地方…')}
                 aria-label={label('Design brief', '设计简报')}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDrafts((current) => ({ ...current, [project]: next }));
+                }}
               />
             </label>
             <button
               type="button"
               className="od-send"
               disabled={!connected || busy || !!run || !draft.trim()}
-              onClick={() => void act(async () => {
+              onClick={() => void act(async (signal) => {
                 const promptText = draft.trim();
-                const r = await submitDesignRun(project, promptText);
+                const r = await submitDesignRun(project, promptText, signal);
+                signal.throwIfAborted();
                 setRun(r.id);
-                setDraft((current) => (current.trim() === promptText ? '' : current));
+                setDrafts((current) => current[project]?.trim() === promptText
+                  ? { ...current, [project]: '' } : current);
               })}
             >
               {label('Send to project', '发送到项目')}
@@ -325,7 +263,7 @@ export function OpenDesignCompanion() {
               <button
                 type="button"
                 disabled={!connected || busy}
-                onClick={() => void act(async () => { await stopDesignRun(run); })}
+                onClick={() => void act(async (signal) => { await stopDesignRun(run, signal); })}
               >
                 {label('Stop generation', '停止生成')}
               </button>
@@ -335,7 +273,7 @@ export function OpenDesignCompanion() {
             <h2>{label('Project files', '项目文件')}</h2>
             {!files.length && <p className="od-empty">{label('Files created in this project will appear here.', '项目生成的文件会出现在这里。')}</p>}
             {files.map((f) => (
-              <button type="button" key={f.name} disabled={busy || !connected} onClick={() => void act(() => open(f))}>
+              <button type="button" key={f.name} disabled={busy || !connected} onClick={() => void act((signal) => open(f, signal))}>
                 {f.name}
               </button>
             ))}

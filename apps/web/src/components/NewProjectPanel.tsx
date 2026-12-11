@@ -22,8 +22,6 @@ import { useI18n, useT } from '../i18n';
 import { localizeSkillDescription, localizeSkillName } from '../i18n/content';
 import type { Dict } from '../i18n/types';
 import { fetchPromptTemplate, openFolderDialog } from '../providers/registry';
-import { isStoredMediaProviderEntryPresent } from '../state/config';
-import { isMediaProviderPickerReady } from '../media/provider-readiness';
 import type {
   AudioKind,
   DesignSystemSummary,
@@ -38,25 +36,16 @@ import type {
 } from '../types';
 import {
   AUDIO_DURATIONS_SEC,
-  AUDIO_MODELS_BY_KIND,
   DEFAULT_AUDIO_MODEL,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_VIDEO_MODEL,
-  findProvider,
   imageModelIdForPromptTemplate,
-  IMAGE_MODELS,
   MEDIA_ASPECTS,
   type MediaModel,
   velaImageModelOptions,
   VIDEO_LENGTHS_SEC,
   VIDEO_MODELS,
 } from '../media/models';
-import {
-  mergeAihubmixModels,
-  useAIHubMixImageModels,
-  useAIHubMixVideoModels,
-  useAIHubMixAudioModels,
-} from '../media/aihubmix-image-models';
 import { formatPickAndImportFailure } from '../utils/pickAndImportError';
 import { useBrandsByDesignSystemId } from '../runtime/brands';
 import { BrandPreviewCard } from './BrandPreviewCard';
@@ -287,7 +276,6 @@ export function NewProjectPanel({
   onImportClaudeDesign,
   onImportFolder,
   onImportFolderResponse,
-  mediaProviders,
   connectors,
   connectorsLoading = false,
   onOpenConnectorsTab,
@@ -580,9 +568,7 @@ export function NewProjectPanel({
         : pick;
     setImagePromptTemplate(normalizedPick);
     const m = normalizedModel;
-    // Accept catalogued ids plus any live AIHubMix catalogue id (aihubmix-*),
-    // which renders dynamically and won't appear in the static IMAGE_MODELS.
-    if (m && (IMAGE_MODELS.some((x) => x.id === m) || m.startsWith('aihubmix-'))) handleImageModel(m);
+    if (m) handleImageModel(m);
     const a = pick?.summary.aspect;
     if (a && (MEDIA_ASPECTS as readonly string[]).includes(a)) {
       const targetModel = m ?? imageModel;
@@ -1103,8 +1089,6 @@ export function NewProjectPanel({
             imageAspect={imageAspect}
             imageResolution={imageResolution}
             imageQuality={imageQuality}
-            mediaProviders={mediaProviders}
-            onImageModel={handleImageModel}
             onImageAspect={handleImageAspect}
             onImageResolution={setImageResolution}
             onImageQuality={setImageQuality}
@@ -1117,7 +1101,6 @@ export function NewProjectPanel({
             videoModel={videoModel}
             videoAspect={videoAspect}
             videoLength={videoLength}
-            mediaProviders={mediaProviders}
             onVideoModel={handleVideoModel}
             onVideoAspect={setVideoAspect}
             onVideoLength={setVideoLength}
@@ -1128,10 +1111,8 @@ export function NewProjectPanel({
           <MediaProjectOptions
             surface="audio"
             audioKind={audioKind}
-            audioModel={audioModel}
             audioDuration={audioDuration}
             voice={voice}
-            mediaProviders={mediaProviders}
             onAudioKind={(kind) => {
               setAudioKind(kind);
               setAudioModel(DEFAULT_AUDIO_MODEL[kind]);
@@ -1139,7 +1120,6 @@ export function NewProjectPanel({
                 setAudioDuration((duration) => Math.min(duration, SFX_AUDIO_DURATIONS_SEC.at(-1) ?? 30));
               }
             }}
-            onAudioModel={setAudioModel}
             onAudioDuration={setAudioDuration}
             onVoice={setVoice}
           />
@@ -2678,8 +2658,6 @@ function MediaProjectOptions(props:
       imageAspect: MediaAspect;
       imageResolution: string;
       imageQuality: string;
-      mediaProviders?: Record<string, MediaProviderCredentials>;
-      onImageModel: (value: string) => void;
       onImageAspect: (value: MediaAspect) => void;
       onImageResolution: (value: string) => void;
       onImageQuality: (value: string) => void;
@@ -2689,7 +2667,6 @@ function MediaProjectOptions(props:
       videoModel: string;
       videoAspect: MediaAspect;
       videoLength: number;
-      mediaProviders?: Record<string, MediaProviderCredentials>;
       onVideoModel: (value: string) => void;
       onVideoAspect: (value: MediaAspect) => void;
       onVideoLength: (value: number) => void;
@@ -2697,34 +2674,20 @@ function MediaProjectOptions(props:
   | {
       surface: 'audio';
       audioKind: AudioKind;
-      audioModel: string;
       audioDuration: number;
       voice: string;
-      mediaProviders?: Record<string, MediaProviderCredentials>;
       onAudioKind: (value: AudioKind) => void;
-      onAudioModel: (value: string) => void;
       onAudioDuration: (value: number) => void;
       onVoice: (value: string) => void;
     }
 ) {
   const t = useT();
-  const aihubmixImageModels = useAIHubMixImageModels();
-  const aihubmixVideoModels = useAIHubMixVideoModels();
-  const aihubmixAudioModels = useAIHubMixAudioModels();
-
   if (props.surface === 'image') {
     const velaOptions = velaImageModelOptions(props.imageModel);
     const allowedResolutions =
       velaOptions?.aspectResolutions?.[props.imageAspect] ?? velaOptions?.resolutions;
     return (
       <div className="newproj-media-options">
-        <MediaModelCards
-          label={t('newproj.modelLabel')}
-          models={supportedModels('image', mergeAihubmixModels(IMAGE_MODELS, aihubmixImageModels))}
-          mediaProviders={props.mediaProviders}
-          value={props.imageModel}
-          onChange={props.onImageModel}
-        />
         <AspectCards
           label={t('newproj.aspectLabel')}
           aspects={velaOptions?.aspects}
@@ -2760,10 +2723,9 @@ function MediaProjectOptions(props:
   if (props.surface === 'video') {
     return (
       <div className="newproj-media-options">
-        <MediaModelCards
+        <OptionCards
           label={t('newproj.modelLabel')}
-          models={supportedModels('video', mergeAihubmixModels(VIDEO_MODELS, aihubmixVideoModels))}
-          mediaProviders={props.mediaProviders}
+          options={supportedModels('video', VIDEO_MODELS).map(({ id, label }) => ({ value: id, title: label }))}
           value={props.videoModel}
           onChange={props.onVideoModel}
         />
@@ -2784,12 +2746,6 @@ function MediaProjectOptions(props:
     );
   }
 
-  // AIHubMix's live catalogue is speech (TTS) only; music/sfx stay static.
-  const audioBase =
-    props.audioKind === 'speech'
-      ? mergeAihubmixModels(AUDIO_MODELS_BY_KIND.speech, aihubmixAudioModels)
-      : AUDIO_MODELS_BY_KIND[props.audioKind];
-  const models = supportedModels('audio', audioBase);
   const audioDurations = props.audioKind === 'sfx'
     ? SFX_AUDIO_DURATIONS_SEC
     : AUDIO_DURATIONS_SEC;
@@ -2800,16 +2756,10 @@ function MediaProjectOptions(props:
         options={[
           { value: 'speech' as const, title: t('newproj.audioKindSpeech') },
           { value: 'sfx' as const, title: t('newproj.audioKindSfx') },
+          { value: 'music' as const, title: t('newproj.audioKindMusic') },
         ]}
         value={props.audioKind}
         onChange={props.onAudioKind}
-      />
-      <MediaModelCards
-        label={t('newproj.modelLabel')}
-        models={models}
-        mediaProviders={props.mediaProviders}
-        value={props.audioModel}
-        onChange={props.onAudioModel}
       />
       <label className="newproj-label">
         <span>{t('newproj.audioDurationLabel')}</span>
@@ -2835,231 +2785,6 @@ function MediaProjectOptions(props:
 
 export function supportedModels(surface: 'image' | 'video' | 'audio', models: MediaModel[]): MediaModel[] {
   return models.filter(model => model.provider === 'nimi' || (surface === 'video' && model.provider === 'hyperframes'));
-}
-
-function MediaModelCards({
-  label,
-  models,
-  mediaProviders,
-  value,
-  onChange,
-}: {
-  label: string;
-  models: MediaModel[];
-  mediaProviders?: Record<string, MediaProviderCredentials>;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-
-  // Group models by provider once. The trigger row needs the same provider
-  // metadata (label + status) to render the selected model's caption, so we
-  // compute groups regardless of whether the popover is open.
-  const groups = useMemo(() => {
-    const out: Array<{
-      providerId: string;
-      providerLabel: string;
-      status: 'configured' | 'integrated' | 'unsupported';
-      sortIndex: number;
-      sortPriority: number;
-      models: MediaModel[];
-    }> = [];
-    for (const model of models) {
-      const provider = findProvider(model.provider);
-      const providerId = provider?.id ?? model.provider;
-      if (!isMediaProviderPickerReady(providerId, mediaProviders)) continue;
-      const entry = mediaProviders?.[providerId];
-      const configured = provider?.credentialsRequired !== false && isStoredMediaProviderEntryPresent(entry);
-      let group = out.find((g) => g.providerId === providerId);
-      if (!group) {
-        group = {
-          providerId,
-          providerLabel: provider?.label ?? model.provider,
-          status: configured
-            ? 'configured'
-            : provider?.integrated
-              ? 'integrated'
-              : 'unsupported',
-          sortIndex: out.length,
-          sortPriority: configured ? 0 : provider?.credentialsRequired === false ? 1 : 2,
-          models: [],
-        };
-        out.push(group);
-      }
-      group.models.push(model);
-    }
-    return out.sort((a, b) => a.sortPriority - b.sortPriority || a.sortIndex - b.sortIndex);
-  }, [models, mediaProviders]);
-
-  const selected = useMemo(() => {
-    for (const group of groups) {
-      const hit = group.models.find((m) => m.id === value);
-      if (hit) return { model: hit, group };
-    }
-    return null;
-  }, [groups, value]);
-  const firstAvailableModelId = groups[0]?.models[0]?.id ?? null;
-
-  useEffect(() => {
-    if (selected) return;
-    if (firstAvailableModelId) {
-      onChange(firstAvailableModelId);
-      return;
-    }
-    if (value) onChange('');
-  }, [firstAvailableModelId, onChange, selected, value]);
-
-  const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return groups;
-    return groups
-      .map((g) => ({
-        ...g,
-        models: g.models.filter((m) => {
-          return (
-            m.id.toLowerCase().includes(q) ||
-            m.label.toLowerCase().includes(q) ||
-            m.hint.toLowerCase().includes(q) ||
-            g.providerLabel.toLowerCase().includes(q)
-          );
-        }),
-      }))
-      .filter((g) => g.models.length > 0);
-  }, [groups, query]);
-
-  const totalMatches = filteredGroups.reduce((n, g) => n + g.models.length, 0);
-
-  useEffect(() => {
-    if (!open) return;
-    const id = window.setTimeout(() => searchRef.current?.focus(), 30);
-    return () => window.clearTimeout(id);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function onPointer(e: MouseEvent) {
-      if (wrapRef.current?.contains(e.target as Node)) return;
-      setOpen(false);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
-    }
-    const id = window.setTimeout(() => {
-      document.addEventListener('mousedown', onPointer);
-      document.addEventListener('keydown', onKey);
-    }, 0);
-    return () => {
-      window.clearTimeout(id);
-      document.removeEventListener('mousedown', onPointer);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  function pick(modelId: string) {
-    onChange(modelId);
-    setOpen(false);
-    setQuery('');
-  }
-
-  const triggerTitle = selected?.model.label ?? t('newproj.modelMissingTitle');
-  // The model.hint frequently leads with the provider name (e.g.
-  // "OpenAI · 4K, native multimodal"), so emitting providerLabel as a
-  // separate prefix would duplicate it. If the hint already opens with the
-  // provider label, just use the hint verbatim — otherwise prefix it.
-  const triggerSub = selected
-    ? selected.model.hint.toLowerCase().startsWith(selected.group.providerLabel.toLowerCase())
-      ? selected.model.hint
-      : `${selected.group.providerLabel} · ${selected.model.hint}`
-    : t('newproj.modelMissingSub');
-
-  return (
-    <div className="newproj-section ds-picker model-picker" ref={wrapRef}>
-      <label className="newproj-label">{label}</label>
-      <button
-        type="button"
-        data-testid="model-picker-trigger"
-        className={`ds-picker-trigger${open ? ' open' : ''}${selected ? '' : ' empty'}`}
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-      >
-        <span className="ds-picker-meta">
-          <span className="ds-picker-title">{triggerTitle}</span>
-          <span className="ds-picker-sub">{triggerSub}</span>
-        </span>
-        <Icon
-          name="chevron-down"
-          size={14}
-          className="ds-picker-chevron"
-          style={{ transform: open ? 'rotate(180deg)' : undefined }}
-        />
-      </button>
-      {open ? (
-        <div className="ds-picker-popover" role="listbox">
-          <div className="ds-picker-head">
-            <input
-              ref={searchRef}
-              data-testid="model-picker-search"
-              className="ds-picker-search"
-              placeholder={t('newproj.modelSearch')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <div className="ds-picker-list">
-            {totalMatches === 0 ? (
-              <div className="ds-picker-empty">{t('newproj.modelEmpty')}</div>
-            ) : (
-              filteredGroups.map((group) => (
-                <div className="ds-picker-group" key={group.providerId}>
-                  <div className="ds-picker-group-head">
-                    <span>{group.providerLabel}</span>
-                    <span className={`newproj-provider-badge ${group.status}`}>
-                      {group.status === 'configured'
-                        ? 'Configured'
-                        : group.status === 'integrated'
-                          ? 'Integrated'
-                          : 'Unsupported'}
-                    </span>
-                  </div>
-                  {group.models.map((model) => {
-                    const active = value === model.id;
-                    return (
-                      <button
-                        key={model.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        data-testid={`model-picker-option-${model.id}`}
-                        className={`ds-picker-item${active ? ' active' : ''}`}
-                        onClick={() => pick(model.id)}
-                      >
-                        <span className="ds-picker-item-text">
-                          <span className="ds-picker-item-title">
-                            {model.label}
-                            {model.default ? (
-                              <span className="ds-picker-item-badge">
-                                {t('newproj.modelRecommended')}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="ds-picker-item-sub">{model.hint}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function AspectCards({

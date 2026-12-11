@@ -4,7 +4,7 @@ OpenDesign turns a brief into a design you can edit. Describe a prototype, invit
 
 ## Create your first design
 
-1. Open OpenDesign in Nimi Home. In Settings, open **Nimi AI** and choose a text model that supports tools. Save the selection. Image, video, speech, music and sound effects use their own model selections.
+1. Open OpenDesign in Nimi Home. Use the Nimi button at the edge of the window to choose a text model that supports tools. Image, video, speech, music and sound effects use their own model selections.
 2. From Home, describe the design and choose **Run**. If the assistant proposes a plan, confirm it in the conversation. Ask for a specific file such as `index.html`.
 3. Open the file under **Design files**. Request changes in the conversation or use **Export → Standalone HTML** to take a copy with you.
 
@@ -12,7 +12,7 @@ OpenDesign turns a brief into a design you can edit. Describe a prototype, invit
 
 Keep OpenDesign open on your PC. Sign in to the Web app with your Nimi account and ask the PC owner to allow the workspace connection in Home. Choose your PC and project, or create a new personal project. Enter your brief, send it and open a generated file to preview or download it. Your PC’s configured design model creates the files. For scripted previews, shared projects and multi-file editing, open the project on the PC.
 
-Use the connection control beside **Model settings** to check the connection or sign out. When the connection recovers, return to your draft before sending. Signing out clears the unsent brief from the page. Saved projects stay on the PC.
+Use the Nimi button to check the connection or sign out. When the connection recovers, return to your draft before sending. Signing out clears the unsent brief from the page. Saved projects stay on the PC.
 
 ## Your projects and models
 

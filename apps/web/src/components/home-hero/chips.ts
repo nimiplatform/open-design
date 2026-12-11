@@ -319,8 +319,6 @@ export const HOME_HERO_CHIPS: ReadonlyArray<HomeHeroChip> = [
       automaticDefault: true,
       inputs: {
         mediaKind: 'image',
-        subject: 'a polished product concept',
-        style: 'cinematic, high-quality, on-brand',
         aspect: '16:9',
       },
     },
@@ -338,8 +336,6 @@ export const HOME_HERO_CHIPS: ReadonlyArray<HomeHeroChip> = [
       automaticDefault: true,
       inputs: {
         mediaKind: 'video',
-        subject: 'a short product reveal',
-        style: 'cinematic, high-quality, on-brand',
         aspect: '16:9',
       },
     },
@@ -357,8 +353,6 @@ export const HOME_HERO_CHIPS: ReadonlyArray<HomeHeroChip> = [
       automaticDefault: true,
       inputs: {
         mediaKind: 'audio',
-        subject: 'a concise audio identity for a product',
-        style: 'clear, polished, modern',
         aspect: '16:9',
       },
     },

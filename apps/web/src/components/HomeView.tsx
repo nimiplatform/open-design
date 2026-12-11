@@ -70,12 +70,7 @@ import {
   localizeSkillName,
   localizeSkillPrompt,
 } from '../i18n/content';
-import { fetchElevenLabsVoiceOptions } from '../providers/elevenlabs-voices';
-import { IMAGE_MODELS } from '../media/models';
-import {
-  mergeAihubmixImageModels,
-  useAIHubMixImageModels,
-} from '../media/aihubmix-image-models';
+import { fetchElevenLabsVoiceOptions as fetchVoiceOptions } from '../providers/elevenlabs-voices';
 import {
   daemonIsLive,
   dirExists,
@@ -188,7 +183,7 @@ export interface ActivePlugin {
   // textarea — the user keeps full control over the prompt and the
   // plugin preset cards are the explicit opt-in for a starter
   // sentence. Without this flag the media composer
-  // effect (which fires on external list reloads like ElevenLabs
+  // effect (which fires on external list reloads like speech
   // voices) and updateActiveInputs (fires on inline form edits)
   // would back-fill the textarea, defeating the suppression that
   // the chip click set up.
@@ -847,17 +842,10 @@ export function HomeView({
   const [sending, setSending] = useState(false);
   const submitDraftRef = useRef({ prompt, stagedFiles });
   submitDraftRef.current = { prompt, stagedFiles };
-  const [elevenLabsVoices, setElevenLabsVoices] = useState<AudioVoiceOption[]>([]);
-  const [elevenLabsVoicesLoading, setElevenLabsVoicesLoading] = useState(false);
-  // Live AIHubMix image catalogue merged into the home media composer's model
-  // picker (replaces the static aihubmix seeds when the fetch resolves).
-  const aihubmixImageModels = useAIHubMixImageModels();
-  const composerImageModels = useMemo(
-    () => mergeAihubmixImageModels(IMAGE_MODELS, aihubmixImageModels),
-    [aihubmixImageModels],
-  );
-  const [elevenLabsVoicesLoaded, setElevenLabsVoicesLoaded] = useState(false);
-  const [elevenLabsVoicesError, setElevenLabsVoicesError] = useState<string | null>(null);
+  const [speechVoices, setSpeechVoices] = useState<AudioVoiceOption[]>([]);
+  const [speechVoicesLoading, setSpeechVoicesLoading] = useState(false);
+  const [speechVoicesLoaded, setSpeechVoicesLoaded] = useState(false);
+  const [speechVoicesError, setSpeechVoicesError] = useState<string | null>(null);
   const [detailsRecord, setDetailsRecord] = useState<InstalledPluginRecord | null>(null);
   // 飞书 recvqxDuYM6Uxk: the creation page's template detail entries (the
   // active plugin chip, the @-mention hover card's Details) open the
@@ -1058,42 +1046,42 @@ export function HomeView({
 
   useEffect(() => {
     if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'audio.synthesize') return;
-    if (elevenLabsVoicesLoaded) return;
+    if (speechVoicesLoaded) return;
     const controller = new AbortController();
-    setElevenLabsVoicesLoading(true);
-    setElevenLabsVoicesError(null);
-    void fetchElevenLabsVoiceOptions(controller.signal)
+    setSpeechVoicesLoading(true);
+    setSpeechVoicesError(null);
+    void fetchVoiceOptions(controller.signal)
       .then((voices) => {
         if (controller.signal.aborted) return;
-        setElevenLabsVoices(voices);
-        setElevenLabsVoicesLoaded(true);
+        setSpeechVoices(voices);
+        setSpeechVoicesLoaded(true);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setElevenLabsVoices([]);
-        setElevenLabsVoicesLoaded(true);
-        setElevenLabsVoicesError(err instanceof Error ? err.message : String(err));
+        setSpeechVoices([]);
+        setSpeechVoicesLoaded(true);
+        setSpeechVoicesError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (controller.signal.aborted) return;
-        setElevenLabsVoicesLoading(false);
+        setSpeechVoicesLoading(false);
       });
     return () => controller.abort();
-  }, [active?.mediaSurface, active?.inputs.model, elevenLabsVoicesLoaded]);
+  }, [active?.mediaSurface, active?.inputs.model, speechVoicesLoaded]);
 
-  const elevenLabsVoiceWarning = useMemo(() => {
+  const speechVoiceWarning = useMemo(() => {
     if (active?.mediaSurface !== 'audio' || active.inputs.model !== 'audio.synthesize') return null;
-    if (elevenLabsVoicesError) return elevenLabsVoicesError;
-    if (elevenLabsVoicesLoaded && elevenLabsVoices.length === 0) {
+    if (speechVoicesError) return speechVoicesError;
+    if (speechVoicesLoaded && speechVoices.length === 0) {
       return 'The selected speech model has no preset voices available.';
     }
     return null;
   }, [
     active?.mediaSurface,
     active?.inputs.model,
-    elevenLabsVoicesError,
-    elevenLabsVoicesLoaded,
-    elevenLabsVoices.length,
+    speechVoicesError,
+    speechVoicesLoaded,
+    speechVoices.length,
   ]);
 
   useEffect(() => {
@@ -1102,17 +1090,16 @@ export function HomeView({
       active.mediaSurface,
       promptTemplates,
       active.inputs,
-      elevenLabsVoices,
+      speechVoices,
       {
-        elevenLabsVoiceWarning,
-        elevenLabsVoicesLoading,
-        imageModels: composerImageModels,
+        speechVoiceWarning,
+        speechVoicesLoading,
       },
     );
     const nextRendered = renderPluginBriefTemplate(composer.queryTemplate, composer.inputs);
     // When the plugin was bound through a type chip the user owns the
     // textarea; never back-fill from this effect even if external
-    // lists (ElevenLabs voices, prompt templates) reload after the
+    // lists (voices, prompt templates) reload after the
     // chip click. lastRenderedPrompt stays null in that mode so we
     // don't mis-detect "the user hasn't typed" via the empty-string
     // branch either.
@@ -1138,7 +1125,7 @@ export function HomeView({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [promptTemplates, elevenLabsVoices, elevenLabsVoiceWarning, elevenLabsVoicesLoading, composerImageModels]);
+  }, [promptTemplates, speechVoices, speechVoiceWarning, speechVoicesLoading]);
 
   useEffect(() => {
     if (!pendingPromptFocusEndRef.current) return;
@@ -2127,7 +2114,7 @@ export function HomeView({
     if (!extracted) return;
     const nextInputs = { ...active.inputs, ...extracted };
     const normalizedInputs = active.mediaSurface
-      ? normalizeHomeMediaInputs(active.mediaSurface, nextInputs, promptTemplates, elevenLabsVoices, composerImageModels)
+      ? normalizeHomeMediaInputs(active.mediaSurface, nextInputs, promptTemplates, speechVoices)
       : nextInputs;
     const inputsValid = pluginInputsAreValid(active.inputFields, normalizedInputs);
     const inputsChanged = !inputsEqual(active.inputs, normalizedInputs);
@@ -2232,13 +2219,12 @@ export function HomeView({
   function updateActiveInputs(next: Record<string, unknown>) {
     if (!active) return;
     const normalized = active.mediaSurface
-      ? normalizeHomeMediaInputs(active.mediaSurface, next, promptTemplates, elevenLabsVoices, composerImageModels)
+      ? normalizeHomeMediaInputs(active.mediaSurface, next, promptTemplates, speechVoices)
       : next;
     const mediaComposer = active.mediaSurface
-      ? buildHomeMediaComposer(active.mediaSurface, promptTemplates, normalized, elevenLabsVoices, {
-          elevenLabsVoiceWarning,
-          elevenLabsVoicesLoading,
-          imageModels: composerImageModels,
+      ? buildHomeMediaComposer(active.mediaSurface, promptTemplates, normalized, speechVoices, {
+          speechVoiceWarning,
+          speechVoicesLoading,
         })
       : null;
     const inputFields = mediaComposer?.fields ?? active.inputFields;
@@ -2335,11 +2321,10 @@ export function HomeView({
               mediaSurface,
               promptTemplates,
               action.inputs,
-              elevenLabsVoices,
+              speechVoices,
               {
-                elevenLabsVoiceWarning,
-                elevenLabsVoicesLoading,
-                imageModels: composerImageModels,
+                speechVoiceWarning,
+                speechVoicesLoading,
               },
             );
             void usePlugin(record, undefined, {
@@ -2578,11 +2563,10 @@ export function HomeView({
             mediaSurface,
             promptTemplates,
             chip.action.inputs,
-            elevenLabsVoices,
+            speechVoices,
             {
-              elevenLabsVoiceWarning,
-              elevenLabsVoicesLoading,
-              imageModels: composerImageModels,
+              speechVoiceWarning,
+              speechVoicesLoading,
             },
           );
           requestActivePlugin(record, undefined, {
@@ -2860,22 +2844,12 @@ export function HomeView({
       // the user's selection — the plugin's `designSystem` input is only the
       // apply-template hint and is kept in sync via handleDesignSystemChange.
       const submittedDesignSystemId = designSystemId;
-      // Composer inputs are forwarded as-is; the deferred footer/media fields are
-      // stripped from this set just below to form the run-facing inputs.
-      const submittedApplyInputs = submittedActive ? submittedActive.inputs : defaultInputs;
-      // Inputs forwarded to the run AND used to build the run-facing snapshot:
-      // drop every now-hidden footer/media setting so the first-turn
-      // question-form flow collects them instead of inheriting a baked-in
-      // default (`ratio: 16:9`, `duration: 5`, `audioType: speech`, …). The
-      // snapshot is resolved from these stripped inputs too — the daemon renders
-      // `## Plugin inputs` from `snapshot.inputs` and tells the agent not to
-      // re-ask about anything listed there, so leaving the deferred defaults in
-      // the snapshot would suppress the discovery flow even though
-      // `onSubmit.pluginInputs` was stripped. Stripping only removes non-required
-      // fields (`subject`/`style`/`aspect`/`mediaKind` stay), so the
-      // od-media-generation apply still validates.
+      // The composer has one field for the brief. The media scenario needs it
+      // as its subject, including after the user edits an earlier submission.
       const submittedPluginInputs = submittedActive
-        ? stripArtifactFooterInputs(submittedApplyInputs)
+        ? stripArtifactFooterInputs(submittedActive.mediaSurface
+          ? { ...submittedActive.inputs, subject: trimmed }
+          : submittedActive.inputs)
         : defaultInputs;
       const activeInputsChangedForSubmit = submittedActive
         ? !inputsEqual(submittedActive.result?.appliedPlugin?.inputs ?? submittedActive.inputs, submittedPluginInputs)

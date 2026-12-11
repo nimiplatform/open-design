@@ -1,3 +1,4 @@
+import { getNimiShell } from '@nimiplatform/app-shell';
 import { ReferralEntryProvider } from './components/ReferralEntry';
 import { WorkspaceRemovalBoundary } from './components/WorkspaceRemovalBoundary';
 import { homeAutoSendIdentity, type HomeRequestConcurrencyRejection } from './runtime/home-auto-send-identity';
@@ -1148,7 +1149,7 @@ function AppInner() {
   } | null>(null);
   const [deepLinkRetryRevision, setDeepLinkRetryRevision] = useState(0);
   const [settingsWelcome, setSettingsWelcome] = useState(false);
-  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>('execution');
+  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>('general');
   const [settingsHighlight, setSettingsHighlight] = useState<SettingsHighlight>(null);
   const [integrationInitialTab, setIntegrationInitialTab] = useState<IntegrationTab>('mcp');
   const [daemonLive, setDaemonLive] = useState(false);
@@ -5474,9 +5475,13 @@ function AppInner() {
   ]);
 
   const openSettings = useCallback((
-    section: SettingsSection = 'execution',
+    section: SettingsSection = 'general',
     opts?: { highlight?: SettingsHighlight },
   ) => {
+    if (section === 'execution' || section === 'media') {
+      getNimiShell()?.openModelDrawer(section === 'media' ? 'image' : 'main');
+      return;
+    }
     if (section === 'composio' || section === 'mcpClient' || section === 'integrations') {
       settingsReturnTargetRef.current = null;
       setIntegrationInitialTab(

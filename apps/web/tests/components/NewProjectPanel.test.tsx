@@ -486,7 +486,7 @@ describe('NewProjectPanel design system defaults', () => {
         designSystemId: null,
         metadata: expect.objectContaining({
           kind: 'image',
-          imageModel: 'vela/gpt-image-2',
+          imageModel: 'image.generate',
           imageAspect: '3:4',
         }),
       }),
@@ -524,7 +524,7 @@ describe('NewProjectPanel design system defaults', () => {
         designSystemId: null,
         metadata: expect.objectContaining({
           kind: 'video',
-          videoModel: 'doubao-seedance-2-0-260128',
+          videoModel: 'video.generate',
           videoAspect: '9:16',
           videoLength: 10,
         }),
@@ -566,7 +566,7 @@ describe('NewProjectPanel design system defaults', () => {
         metadata: expect.objectContaining({
           kind: 'audio',
           audioKind: 'speech',
-          audioModel: 'minimax-tts',
+          audioModel: 'audio.synthesize',
           audioDuration: 30,
           voice: 'soft contralto guide',
         }),
@@ -574,7 +574,7 @@ describe('NewProjectPanel design system defaults', () => {
     );
   });
 
-  it('exposes sound effects audio projects and switches to the ElevenLabs SFX model', () => {
+  it('exposes sound effects audio projects and selects the sound effect task', () => {
     const onCreate = vi.fn();
     render(
       <NewProjectPanel
@@ -598,7 +598,7 @@ describe('NewProjectPanel design system defaults', () => {
       target: { value: '120' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'SFX' }));
-    expect(screen.getByTestId('model-picker-trigger').textContent).toContain('elevenlabs-sfx');
+    expect(screen.getByRole('button', { name: 'SFX' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByPlaceholderText('Provider voice id, optional')).toBeNull();
     const durationSelect = screen.getByLabelText('Duration') as HTMLSelectElement;
     expect(Array.from(durationSelect.options).map((option) => option.value)).toEqual(['5', '10', '15', '30']);
@@ -613,7 +613,7 @@ describe('NewProjectPanel design system defaults', () => {
         metadata: expect.objectContaining({
           kind: 'audio',
           audioKind: 'sfx',
-          audioModel: 'elevenlabs-sfx',
+          audioModel: 'audio.sound_effect.generate',
           audioDuration: 30,
         }),
       }),
@@ -677,8 +677,7 @@ describe('NewProjectPanel design system defaults', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Media' }));
     fireEvent.click(screen.getByTestId('new-project-media-surface-video'));
-    fireEvent.click(screen.getByTestId('model-picker-trigger'));
-    fireEvent.click(screen.getByTestId('model-picker-option-hyperframes-html'));
+    fireEvent.click(screen.getByRole('button', { name: 'HyperFrames' }));
     fireEvent.change(screen.getByTestId('new-project-name'), {
       target: { value: 'HyperFrames routing' },
     });

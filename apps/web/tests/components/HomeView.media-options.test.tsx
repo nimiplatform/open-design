@@ -614,7 +614,7 @@ describe('HomeView media composer options', () => {
       expect(fetchMock.mock.calls.some(([url, init]) => (
         typeof url === 'string' &&
         url.includes('/api/plugins/od-media-generation/apply') &&
-        JSON.parse(String(init?.body)).inputs.subject === 'a polished product concept'
+        JSON.parse(String(init?.body)).inputs.subject === 'Create a campaign image.'
       ))).toBe(true);
     });
     const applyCall = fetchMock.mock.calls.find(([url]) => (
@@ -622,8 +622,8 @@ describe('HomeView media composer options', () => {
     ));
     expect(JSON.parse(String(applyCall?.[1]?.body)).inputs).toMatchObject({
       mediaKind: 'image',
-      subject: 'a polished product concept',
-      style: 'cinematic, high-quality, on-brand',
+      subject: 'Create a campaign image.',
+      style: '',
       aspect: '16:9',
     });
   });
@@ -696,7 +696,7 @@ function stubFetch(options: {
       }
       return json(applyResult(pluginId));
     }
-    if (typeof url === 'string' && url === '/api/media/providers/elevenlabs/voices?limit=100') {
+    if (typeof url === 'string' && url === '/api/media/voices') {
       if (options.elevenLabsVoiceError) {
         return json({ error: options.elevenLabsVoiceError }, 400);
       }
