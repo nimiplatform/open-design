@@ -34,13 +34,13 @@
     "@open-design/sidecar-proto": "workspace:*",
     "@open-design/web": "workspace:*",
     "mime-types": "3.0.2",
-    "@nimiplatform/sdk": "^0.24.0-rc.20",
-    "@nimiplatform/kit": "^0.24.0-rc.32"
+    "@nimiplatform/sdk": "^0.25.0-rc.1",
+    "@nimiplatform/kit": "^0.25.0-rc.2"
   },
   "devDependencies": {
     "@types/node": "24.12.2",
     "@typescript/native": "npm:typescript@7.0.2",
-    "electron": "45.4.1",
+    "electron": "45.7.0",
     "esbuild": "0.28.0",
     "vitest": "4.1.6",
     "@types/mime-types": "3.0.1"

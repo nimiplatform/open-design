@@ -14,7 +14,7 @@ export async function generateDesignMedia(services: NimiElectronAppBusinessServi
   const refs: string[] = [];
   for (const image of input.refs) {
     signal.throwIfAborted();
-    const artifact = await services.ai.artifacts.upload({ bytes: Buffer.from(image.base64, 'base64'), mimeType: image.mime });
+    const artifact = await services.ai.artifacts.uploadStream({ body: Buffer.from(image.base64, 'base64'), mimeType: image.mime, signal });
     refs.push(artifact.artifactId);
   }
   signal.throwIfAborted();
