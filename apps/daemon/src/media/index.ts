@@ -78,7 +78,6 @@ import {
   type MediaProvider,
   type MediaSurface,
   VIDEO_LENGTHS_SEC,
-  findMediaModel,
   findProvider,
   modelsForSurface,
 } from './models.js';
@@ -421,76 +420,14 @@ export async function generateMedia(args: {
       `unsupported audioKind: ${audioKind}. Allowed: music | speech | sfx.`,
     );
   }
-  if (model !== 'hyperframes-html') {
-    return generateNimiProjectMedia(args, args.signal ?? new AbortController().signal);
-  }
-  // Arbitrary fal.ai model paths (e.g. "fal-ai/flux/dev") bypass the
-  // catalog so users can reach any model on fal without waiting for a
-  // catalog entry. Surface comes from the caller; no cross-surface guard
-  // is needed because the fal renderer reads ctx.surface directly.
-  let def = findMediaModel(model);
-  let isFalCustomPath = false;
-  let isCatalogBypass = false;
+  const resolvedAudioKind = surface === 'audio' ? audioKind || 'music' : undefined;
+  const def = modelsForSurface(surface, resolvedAudioKind).find((entry) => entry.id === model);
   if (!def) {
-    if (/^fal-ai\//.test(model)) {
-      isFalCustomPath = true;
-      def = {
-        id: model,
-        label: model,
-        hint: 'Fal.ai',
-        provider: 'fal',
-        caps: surface === 'image' ? ['t2i'] : surface === 'video' ? ['t2v'] : [],
-      };
-    } else if (surface === 'image' && /^vela\//.test(model)) {
-      isCatalogBypass = true;
-      def = {
-        id: model,
-        label: model,
-        hint: 'OpenDesign Cloud',
-        provider: 'vela',
-        caps: ['t2i', 'i2i'],
-      };
-    } else if (/^aihubmix-/.test(model)) {
-      // AIHubMix image/audio models are discovered live from its catalogue
-      // (GET /api/v1/models?type=image_generation), so most ids are NOT in the
-      // static registry. They all render through the same OpenAI-compatible
-      // endpoint, so synthesize a def on the fly — aihubmixWireModel() strips
-      // the `aihubmix-` prefix to the real wire name inside the renderer.
-      isCatalogBypass = true;
-      def = {
-        id: model,
-        label: model,
-        hint: 'AIHubMix',
-        provider: 'aihubmix',
-        caps:
-          surface === 'image'
-            ? ['t2i', 'i2i']
-            : surface === 'video'
-              ? ['t2v', 'i2v']
-              : surface === 'audio'
-                ? ['tts']
-                : [],
-      };
-    } else {
-      throw new Error(
-        `unknown model: ${model}. Pass --model from the registered list (see /api/media/models), ` +
-        `or pass a full fal-ai/* path (e.g. fal-ai/flux/dev) for any Fal model.`,
-      );
-    }
+    const kind = resolvedAudioKind ?? surface;
+    throw new Error('The selected model is not registered for ' + kind + '. Review the media settings before generating.');
   }
-  // Reject cross-surface combinations for catalogued models.
-  const resolvedAudioKind =
-    surface === 'audio' ? audioKind || 'music' : undefined;
-  if (!isFalCustomPath && !isCatalogBypass) {
-    const allowed = modelsForSurface(surface, resolvedAudioKind);
-    if (!allowed.some((m) => m.id === def.id)) {
-      const ids = allowed.map((m) => m.id).join(', ');
-      const where =
-        surface === 'audio' ? `audio · ${resolvedAudioKind}` : surface;
-      throw new Error(
-        `model "${model}" is not registered for surface "${where}". Allowed: ${ids}.`,
-      );
-    }
+  if (def.provider === 'nimi') {
+    return generateNimiProjectMedia(args, args.signal ?? new AbortController().signal);
   }
 
   // Clamp registry-bound numeric inputs to their allowed buckets so a
@@ -549,23 +486,16 @@ export async function generateMedia(args: {
     }
   }
 
-  // Resolve any user-configured model alias BEFORE we hand the id to a
-  // dispatcher (issue #1277). Catalog lookup + surface validation above
-  // resolved product shorthands to `def.id`, so use that canonical id here:
-  // e.g. `nano-banana` must reach Vela as `nano-banana-2`, never as an
-  // unregistered wire model. The alias only changes what the provider
-  // receives on the wire. lefarcen + codex P2 on PR #1309: keep BOTH values on ctx so
-  // capability branches (DALL-E sizing, gpt-image quality, gpt-4o-mini-tts
-  // instructions, MINIMAX/FISHAUDIO TTS map) continue to key off the
-  // catalog id while the provider's request body carries the alias.
+  const provider = findProvider(def.provider);
+  const needsCredentials = provider?.credentialsRequired !== false;
   const canonicalModel = def.id;
-  const wireModel = await resolveModelAlias(projectRoot, canonicalModel);
+  const wireModel = needsCredentials ? await resolveModelAlias(projectRoot, canonicalModel) : canonicalModel;
   const ctx: MediaContext = {
     surface,
     model: canonicalModel,
     wireModel,
     modelDef: def,
-    provider: findProvider(def.provider),
+    provider,
     prompt: prompt || '',
     aspect: aspect || defaultAspectFor(surface),
     // No default tier or resolution here on purpose: unlike aspect, an absent
@@ -596,7 +526,7 @@ export async function generateMedia(args: {
     onProviderRequestSettled,
   };
 
-  const credentials = await resolveProviderConfig(projectRoot, def.provider);
+  const credentials = needsCredentials ? await resolveProviderConfig(projectRoot, def.provider) : {};
   const customImageCredentials =
     surface === 'image' && def.provider === 'openai'
       ? await resolveProviderConfig(projectRoot, 'custom-image')

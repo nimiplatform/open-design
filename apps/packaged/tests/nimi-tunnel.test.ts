@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { REMOTE_TUNNEL_STREAM_KIND, matchTunnelRoute } from '@nimiplatform/kit/shell/electron/main';
 import {
@@ -57,6 +57,36 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
     }
   });
 
+  it('cancels the pending permission check when the remote workspace closes', async () => {
+    const checking = Promise.withResolvers<http.ServerResponse>();
+    const requests: string[] = [];
+    const upstream = http.createServer((req, res) => {
+      requests.push(req.method + ' ' + req.url);
+      checking.resolve(res);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    closers.push(() => new Promise<void>(resolve => {
+      upstream.close(() => resolve());
+      upstream.closeAllConnections();
+    }));
+    const addr = upstream.address();
+    if (!addr || typeof addr === 'string') throw new Error('upstream bind failed');
+    const forwarder = await createOpenDesignTunnelForwarder({
+      targetOrigin: 'http://127.0.0.1:' + addr.port, token: 'test-session',
+    });
+    closers.push(forwarder.close);
+    const pending = rawHttpRequest(forwarder.baseUrl, '/api/runs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: 'personal', message: 'Draw an invitation' }),
+    }).catch(() => null);
+    const catalog = await checking.promise;
+    await forwarder.close();
+    await pending;
+    await vi.waitFor(() => expect(catalog.destroyed).toBe(true));
+    expect(requests).toEqual(['GET /api/projects']);
+  });
+
   it('stays 1:1 synchronized with nimi.app.yaml remote_access.routes', () => {
     const manifestPath = path.resolve(import.meta.dirname, '../../../nimi.app.yaml');
     const manifest = parseYaml(readFileSync(manifestPath, 'utf8')) as {
@@ -70,6 +100,7 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
     expect(isPersonalOpenDesignProject({ id: 'personal-1', name: 'Poster' })).toBe(true);
     expect(isPersonalOpenDesignProject({ id: 'personal-2', workspaceId: null, metadata: { baseDir: null } })).toBe(true);
     expect(isPersonalOpenDesignProject({ id: 'imported-1', metadata: { baseDir: '/Users/alice/Documents' } })).toBe(false);
+    expect(isPersonalOpenDesignProject({ id: 'personal-3', metadata: { linkedDirs: [] } })).toBe(true);
     expect(isPersonalOpenDesignProject({ id: 'team-1', workspaceId: 'ws-team-42' })).toBe(false);
     expect(isPersonalOpenDesignProject({ id: '', metadata: {} })).toBe(false);
   });
@@ -141,6 +172,7 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
     const mockProjects = [
       { id: 'personal-1', name: 'Personal Poster', workspaceId: null, metadata: { kind: 'prototype' } },
       { id: 'imported-os-dir', name: 'Imported Host Folder', workspaceId: null, metadata: { baseDir: 'C:\\Users\\alice\\Secrets' } },
+      { id: 'linked', name: 'Local references', metadata: { linkedDirs: ['/projects/references'] } },
       { id: 'team-proj-1', name: 'Team Project', workspaceId: 'ws-team-1', metadata: { kind: 'prototype' } },
     ];
     const mockRuns: Record<string, { id: string; projectId: string; status: string }> = {
@@ -213,11 +245,10 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
     // 1. GET /api/projects filters out imported OS dir & team projects server-side
     const listRes = await rawHttpRequest(forwarder.baseUrl, '/api/projects');
     expect(listRes.status).toBe(200);
-    const listed = JSON.parse(listRes.body) as { projects: Array<{ id: string }> };
-    expect(listed.projects.map((p) => p.id)).toEqual(['personal-1']);
+    expect(JSON.parse(listRes.body)).toEqual({ projects: [{ id: 'personal-1', name: 'Personal Poster' }] });
 
     // 2. Direct tunnel requests to imported OS dir or team project are rejected 403
-    for (const badId of ['imported-os-dir', 'team-proj-1', 'nonexistent-proj']) {
+    for (const badId of ['imported-os-dir', 'linked', 'team-proj-1', 'nonexistent-proj']) {
       for (const suffix of ['/files', '/raw?path=secret.txt', '/raw?path=sub%2Fsecret.txt', '/conversations', '/events']) {
         const res = await rawHttpRequest(forwarder.baseUrl, `/api/projects/${badId}${suffix}`);
         expect(res.status, `expected 403 for /api/projects/${badId}${suffix}`).toBe(403);
@@ -238,6 +269,13 @@ describe('OpenDesign pc-app-tunnel allowlist & auth forwarder', () => {
       body: JSON.stringify({ projectId: 'imported-os-dir', message: 'read host secrets' }),
     });
     expect(badRunImported.status).toBe(403);
+
+    const linked = await rawHttpRequest(forwarder.baseUrl, '/api/runs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: 'linked', message: 'design a poster' }),
+    });
+    expect(linked.status).toBe(403);
 
     const badRunTeam = await rawHttpRequest(forwarder.baseUrl, '/api/runs', {
       method: 'POST',

@@ -1,19 +1,29 @@
 import type { NimiLocalAppScenarioExecuteResult } from '@nimiplatform/sdk/app';
 import { randomUUID } from 'node:crypto';
 
-type Pending = { finish: (reply: Reply) => void };
 type Reply = { id: string; kind: 'reply'; value?: unknown; error?: string };
-const pending = new Map<string, Pending>();
+const pending = new Map<string, (reply: Reply) => void>();
+const disconnected = 'OpenDesign is disconnected from Nimi.';
+let sendToHost: typeof process.send;
 
+// Only the supervised worker binds its parent as the design host.
 export function connectDesignWorker() {
-  process.on('message', (message: Reply) => {
-    if (message?.kind === 'reply') pending.get(message.id)?.finish(message);
+  sendToHost = process.send?.bind(process);
+  const receive = (message: Reply) => {
+    if (message?.kind === 'reply') pending.get(message.id)?.(message);
+  };
+  process.on('message', receive);
+  process.once('disconnect', () => {
+    sendToHost = undefined;
+    process.off('message', receive);
+    for (const [id, finish] of pending) finish({ kind: 'reply', id, error: disconnected });
   });
 }
 
 export function callDesignHost(operation: 'design.turn' | 'media.generate' | 'voice.options' | 'export.pdf' | 'export.artifact' | 'render.frames' | 'render.slides', input: unknown, signal: AbortSignal): Promise<unknown> {
   signal.throwIfAborted();
-  if (!process.send || !process.connected) throw new Error('OpenDesign is disconnected from Nimi.');
+  const send = sendToHost;
+  if (!send || !process.connected) throw new Error(disconnected);
   const id = randomUUID();
   return new Promise((resolve, reject) => {
     const finish = (reply: Reply) => {
@@ -23,17 +33,16 @@ export function callDesignHost(operation: 'design.turn' | 'media.generate' | 'vo
       else resolve(reply.value);
     };
     const abort = () => {
-      if (process.connected) process.send?.({ kind: 'cancel', id });
+      if (process.connected) send({ kind: 'cancel', id });
       finish({ kind: 'reply', id, error: 'Design task canceled' });
     };
-    pending.set(id, { finish });
+    pending.set(id, finish);
     signal.addEventListener('abort', abort, { once: true });
-    process.send!({ kind: 'request', id, operation, input }, error => {
+    send({ kind: 'request', id, operation, input }, error => {
       if (error) finish({ kind: 'reply', id, error: error.message });
     });
   });
 }
-
 
 export async function generateWorkspaceText(system: string, user: string, signal: AbortSignal, maxTokens?: number) {
   const result = await callDesignHost('design.turn', { ...(maxTokens ? { maxTokens } : {}), messages: [{ role: 'system', text: system }, { role: 'user', text: user }] }, signal) as NimiLocalAppScenarioExecuteResult;

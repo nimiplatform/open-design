@@ -2,7 +2,7 @@ import { startServer, type DesktopArtifactExporter, type DesktopFrameRenderer, t
 import { setDesktopAuthSecret } from './desktop-auth.js';
 import { callDesignHost, connectDesignWorker } from './nimi-host-client.js';
 
-if (!process.send || !process.env.OD_API_TOKEN || !process.env.OD_DATA_DIR) {
+if (process.env.OD_NIMI_WORKSPACE !== '1' || !process.send || !process.env.OD_API_TOKEN || !process.env.OD_DATA_DIR) {
   throw new Error('OpenDesign requires its supervised workspace host.');
 }
 connectDesignWorker();

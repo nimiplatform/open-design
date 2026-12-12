@@ -6,11 +6,12 @@ import {
   getDesignRunStatus,
   listPersonalProjects,
   listProjectFiles,
-  listProjectMessages,
+  loadProjectThread,
   stopDesignRun,
   submitDesignRun,
+  WorkspaceRequestError,
   type WorkspaceFile,
-  type WorkspaceMessage,
+  type WorkspaceThread,
   type WorkspaceProject,
 } from './workspace-client';
 
@@ -50,23 +51,28 @@ export function OpenDesignCompanion() {
   return view ? <ProjectWorkspace key={view} connected={connected} /> : null;
 }
 
+type BriefRequest = { id: string; conversationId: string | null };
+
 function ProjectWorkspace({ connected }: { connected: boolean }) {
   const zh = navigator.language.toLowerCase().startsWith('zh');
   const label = (en: string, cn: string) => (zh ? cn : en);
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
   const [project, setProject] = useState('');
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
-  const [messages, setMessages] = useState<WorkspaceMessage[]>([]);
+  const [thread, setThread] = useState<WorkspaceThread | null>(null);
+  const messages = thread?.messages ?? [];
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const unconfirmed = useRef(new Map<string, BriefRequest>());
   const draft = drafts[project] ?? '';
   const [name, setName] = useState('');
   const [run, setRun] = useState('');
+  const [statusUnknown, setStatusUnknown] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{ url: string; file: WorkspaceFile } | null>(null);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => pending.current?.abort(), [project]);
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview.url);
   }, [preview]);
@@ -86,21 +92,21 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
 
   useEffect(() => {
     setFiles([]);
-    setMessages([]);
     setPreview(null);
     setRun('');
   }, [project]);
 
   useEffect(() => {
+    setThread(null);
     if (!project || !connected) return;
     const controller = new AbortController();
     void Promise.all([
       listProjectFiles(project, controller.signal),
-      listProjectMessages(project, controller.signal),
+      loadProjectThread(project, controller.signal, unconfirmed.current.get(project)?.conversationId),
     ]).then(([list, chat]) => {
       if (controller.signal.aborted) return;
       setFiles(list);
-      setMessages(chat);
+      setThread(chat);
     }).catch((e) => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
     });
@@ -108,6 +114,7 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
   }, [connected, project, reload]);
 
   useEffect(() => {
+    setStatusUnknown(false);
     if (!run || !connected || !project) return;
     const controller = new AbortController();
     void (async () => {
@@ -125,13 +132,16 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
       }
     })().catch((e) => {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      if (e instanceof WorkspaceRequestError && (e.status === 403 || e.status === 404)) {
         setRun('');
-        setError(e instanceof Error ? e.message : String(e));
+        setError(label('This run is no longer available. Check the project on your PC.', '无法再查看此任务，请在电脑上检查项目。'));
+      } else {
+        setStatusUnknown(true);
       }
     });
     return () => controller.abort();
-  }, [connected, project, run]);
+  }, [connected, project, run, reload]);
 
   async function act(fn: (signal: AbortSignal) => Promise<void>) {
     if (!connected || pending.current) return;
@@ -210,7 +220,7 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
             signal.throwIfAborted();
             setProjects((prev) => [p, ...prev]);
             setProject(p.id);
-            setName('');
+            setName((current) => current === name ? '' : current);
             setReload((n) => n + 1);
           })}
         >
@@ -222,7 +232,7 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
           <div>
             <h2>{label('Design conversation', '设计对话')}</h2>
             <div className="od-thread">
-              {!messages.length && <p className="od-empty">{label('Send a brief to start designing.', '发送一段简报，开始设计。')}</p>}
+              {thread && !messages.length && <p className="od-empty">{label('Send a brief to start designing.', '发送一段简报，开始设计。')}</p>}
               {messages.map((m, i) => (
                 <p className="od-message" key={i}>
                   <strong>{m.role === 'user' ? label('You', '你') : 'OpenDesign'}</strong>
@@ -239,6 +249,7 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
                 value={draft}
                 onChange={(e) => {
                   const next = e.target.value;
+                  unconfirmed.current.delete(project);
                   setDrafts((current) => ({ ...current, [project]: next }));
                 }}
               />
@@ -246,19 +257,36 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
             <button
               type="button"
               className="od-send"
-              disabled={!connected || busy || !!run || !draft.trim()}
+              disabled={!connected || !thread || busy || !!run || !draft.trim()}
               onClick={() => void act(async (signal) => {
+                if (!thread) return;
                 const promptText = draft.trim();
-                const r = await submitDesignRun(project, promptText, signal);
-                signal.throwIfAborted();
-                setRun(r.id);
-                setDrafts((current) => current[project]?.trim() === promptText
-                  ? { ...current, [project]: '' } : current);
+                // If the PC accepted the brief but its reply was lost, reusing
+                // this ID lets the daemon return the original design run.
+                const request = unconfirmed.current.get(project) ?? { id: crypto.randomUUID(), conversationId: thread.conversationId };
+                unconfirmed.current.set(project, request);
+                try {
+                  const r = await submitDesignRun(project, request.conversationId, promptText, request.id, signal);
+                  signal.throwIfAborted();
+                  setRun(r.id);
+                  if (unconfirmed.current.get(project) === request) {
+                    unconfirmed.current.delete(project);
+                    setDrafts(current => ({ ...current, [project]: '' }));
+                  }
+                } catch (error) {
+                  if (error instanceof WorkspaceRequestError && error.status < 500) throw error;
+                  throw new Error(label(
+                    'The PC did not confirm this brief. Send it again unchanged to check the original request.',
+                    '电脑尚未确认收到简报。原样再次发送可核对上次请求。',
+                  ));
+                }
               })}
             >
               {label('Send to project', '发送到项目')}
             </button>
-            {run && <span role="status" className="od-progress">{label('Generating…', '正在生成…')}</span>}
+            {run && connected && (statusUnknown
+              ? <p role="alert">{label('Generation may still be running. Refresh to check progress.', '任务可能仍在进行。点击刷新查看进度。')}</p>
+              : <span role="status" className="od-progress">{label('Generating…', '正在生成…')}</span>)}
             {run && (
               <button
                 type="button"

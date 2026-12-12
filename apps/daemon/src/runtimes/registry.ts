@@ -73,13 +73,17 @@ export function readLocalAgentProfileDefs(
   return readLocalAgentProfileDefsFromFile(baseDefs);
 }
 
-const nimiDesignAgent: RuntimeAgentDef = {
+export const nimiDesignAgent: RuntimeAgentDef = {
   id: 'nimi', name: 'Nimi', bin: '', versionArgs: [], fallbackModels: [],
   buildArgs() { throw new Error('Nimi design conversations run inside the workspace'); },
   streamFormat: 'agent',
 };
 
-export const AGENT_DEFS: RuntimeAgentDef[] = [nimiDesignAgent];
+// The standalone od CLI has no Nimi IPC parent. The supervised worker
+// must not discover local profiles or switch to an installed agent.
+export const AGENT_DEFS: RuntimeAgentDef[] = process.env.OD_NIMI_WORKSPACE === '1'
+  ? [nimiDesignAgent]
+  : [...SHIPPED_AGENT_DEFS, ...readLocalAgentProfileDefs(SHIPPED_AGENT_DEFS)];
 
 const ids = new Set();
 for (const def of AGENT_DEFS) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mediaExecutionPolicyForProjectMetadata } from '../../src/media/execution-policy';
+import { mediaExecutionPolicyForProjectMetadata } from '@open-design/contracts';
 
 describe('media execution policy for project metadata', () => {
   it('keeps image projects without an explicit model enabled so the agent can ask', () => {

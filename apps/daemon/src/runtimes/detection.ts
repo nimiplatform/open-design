@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execAgentFile } from './invocation.js';
-import { AGENT_DEFS } from './registry.js';
+import { AGENT_DEFS, nimiDesignAgent } from './registry.js';
 import {
   DEFAULT_MODEL_OPTION,
   getRememberedLiveModels,
@@ -827,7 +827,7 @@ export async function detectAgent(
   def: RuntimeAgentDef,
   configuredEnv: Record<string, string> = {},
 ): Promise<DetectedAgent> {
-  if (def.id === 'nimi') {
+  if (def === nimiDesignAgent) {
     return { ...stripFns(def), available: Boolean(process.connected), models: [], modelsSource: 'live' };
   }
   try {

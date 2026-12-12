@@ -1,6 +1,13 @@
 export type WorkspaceProject = { id: string; name: string };
 export type WorkspaceFile = { name: string; size: number; version: string; mime: string };
-export type WorkspaceMessage = { role: string; content: string };
+type WorkspaceMessage = { role: string; content: string };
+export type WorkspaceThread = { conversationId: string | null; messages: WorkspaceMessage[] };
+
+export class WorkspaceRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 async function requestJson<T>(url: string, init: RequestInit & { signal?: AbortSignal } = {}): Promise<T> {
   const response = await fetch(url, {
@@ -19,18 +26,14 @@ async function requestJson<T>(url: string, init: RequestInit & { signal?: AbortS
     } catch {
       // keep status fallback
     }
-    throw new Error(detail);
+    throw new WorkspaceRequestError(response.status, detail);
   }
   return (await response.json()) as T;
 }
 
 export async function listPersonalProjects(signal?: AbortSignal): Promise<WorkspaceProject[]> {
-  const { projects } = await requestJson<{
-    projects: Array<{ id: string; name: string; workspaceId?: string; metadata?: { baseDir?: string } }>;
-  }>('/api/projects', { signal });
-  return projects
-    .filter((p) => !p.workspaceId && !p.metadata?.baseDir)
-    .map(({ id, name }) => ({ id, name }));
+  const { projects } = await requestJson<{ projects: WorkspaceProject[] }>('/api/projects', { signal });
+  return projects;
 }
 
 export async function createPersonalProject(name: string, signal?: AbortSignal): Promise<WorkspaceProject> {
@@ -54,33 +57,51 @@ export async function listProjectFiles(projectId: string, signal?: AbortSignal):
   }));
 }
 
-export async function listProjectMessages(projectId: string, signal?: AbortSignal): Promise<WorkspaceMessage[]> {
+export async function loadProjectThread(
+  projectId: string,
+  signal: AbortSignal,
+  pendingConversation?: string | null,
+): Promise<WorkspaceThread> {
   const encoded = encodeURIComponent(projectId);
-  const { conversations } = await requestJson<{ conversations: Array<{ id: string }> }>(
-    `/api/projects/${encoded}/conversations`,
-    { signal },
-  );
-  if (!conversations.length) return [];
+  let conversationId = pendingConversation;
+  if (!conversationId) {
+    const { conversations } = await requestJson<{ conversations: Array<{ id: string }> }>(
+      `/api/projects/${encoded}/conversations`,
+      { signal },
+    );
+    conversationId = conversations[0]?.id;
+  }
+  if (!conversationId) return { conversationId: null, messages: [] };
   const { messages } = await requestJson<{ messages: Array<{ role: string; content: string }> }>(
-    `/api/projects/${encoded}/conversations/${encodeURIComponent(conversations[0]!.id)}/messages`,
+    `/api/projects/${encoded}/conversations/${encodeURIComponent(conversationId)}/messages`,
     { signal },
   );
-  return messages.slice(-20).map((m) => ({
-    role: m.role,
-    content: String(m.content || '').slice(0, 4096),
-  }));
+  return {
+    conversationId,
+    messages: messages.slice(-20).map((m) => ({
+      role: m.role,
+      content: String(m.content || '').slice(0, 4096),
+    })),
+  };
 }
 
-export async function submitDesignRun(projectId: string, prompt: string, signal?: AbortSignal): Promise<{ id: string }> {
+export async function submitDesignRun(
+  projectId: string,
+  conversationId: string | null,
+  prompt: string,
+  clientRequestId: string,
+  signal: AbortSignal,
+): Promise<{ id: string }> {
   const result = await requestJson<{ runId: string }>('/api/runs', {
     method: 'POST',
     body: JSON.stringify({
       projectId,
+      ...(conversationId ? { conversationId } : {}),
       agentId: 'nimi',
       sessionMode: 'design',
       message: prompt,
       currentPrompt: prompt,
-      clientRequestId: crypto.randomUUID(),
+      clientRequestId,
     }),
     signal,
   });

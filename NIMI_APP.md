@@ -10,9 +10,9 @@ OpenDesign turns a brief into a design you can edit. Describe a prototype, invit
 
 ## Continue in your browser
 
-Keep OpenDesign open on your PC. Sign in to the Web app with your Nimi account and ask the PC owner to allow the workspace connection in Home. Choose your PC and project, or create a new personal project. Enter your brief, send it and open a generated file to preview or download it. Your PC’s configured design model creates the files. For scripted previews, shared projects and multi-file editing, open the project on the PC.
+Keep OpenDesign open on your PC. Sign in to the Web app with your Nimi account and ask the PC owner to allow the workspace connection in Home. Choose your PC and project, or create a new personal project. Enter your brief, send it and open a generated file to preview or download it. Your PC’s configured design model creates the files. Use the PC for shared projects, projects that reference local folders, scripted previews and multi-file editing.
 
-Use the Nimi button to check the connection or sign out. When the connection recovers, return to your draft before sending. Signing out clears the unsent brief from the page. Saved projects stay on the PC.
+Use the Nimi button to check the connection or sign out. If the PC did not confirm a brief, send it again unchanged in the same tab to check the original request. Editing it starts a new request. Signing out clears the unsent brief from the page. Saved projects stay on the PC.
 
 ## Your projects and models
 

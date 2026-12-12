@@ -29,6 +29,8 @@
 
 This fork includes [Open Design v0.27.3](https://github.com/nexu-io/open-design/releases/tag/open-design-v0.27.3) at 2fadcd53 and the later upstream main baseline 829d4c6. The Windows desktop app uses the original OpenDesign project workspace, file tools and exports. Local data belongs to the OpenDesign daemon. Nimi handles design turns and model selections. The browser companion connects to the primary PC for personal managed projects.
 
+The standalone `od` CLI uses the upstream agent registry and local profiles. A workspace launched by Nimi Home uses only the supervised design agent. Its model selection remains in the Nimi drawer.
+
 Use the Node and pnpm versions declared in `package.json`. Run `pnpm install --frozen-lockfile` to install the public SDK, Kit, App Shell and App Tools packages. For native builds use the binding for the target platform.
 
 Enable Developer Mode in Nimi Home and run `pnpm dev`. Use `pnpm exec nimi-app dev --list-registrations` and `pnpm exec nimi-app dev --shell electron --resume <selector>` to reopen existing projects. For `pnpm dev:web`, use the registered development hostname and a trusted certificate for that hostname. The development and production sources use separate origins.

@@ -384,7 +384,7 @@ async function writeSuccessfulClaude(
   bin: string;
   invocationPath: string;
 }> {
-  const bin = path.join(dir, 'claude');
+  const bin = path.join(dir, process.platform === 'win32' ? 'claude.cjs' : 'claude');
   const invocationPath = path.join(dir, 'invocations.jsonl');
   await writeFile(
     bin,
@@ -408,6 +408,11 @@ setTimeout(() => process.exit(0), 20);
 `,
     'utf8',
   );
+  if (process.platform === 'win32') {
+    const launcher = path.join(dir, 'claude.cmd');
+    await writeFile(launcher, '@echo off\r\nnode "%~dp0claude.cjs" %*\r\n', 'utf8');
+    return { bin: launcher, invocationPath };
+  }
   await chmod(bin, 0o755);
   return { bin, invocationPath };
 }

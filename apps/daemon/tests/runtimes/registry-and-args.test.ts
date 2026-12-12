@@ -1,10 +1,29 @@
 import { test } from 'vitest';
 import {
-  AGENT_DEFS, amp, assert, chmodSync, claude, codex, cursorAgent, detectAgents, grokBuild, join, mkdtempSync, rmSync, tmpdir, withEnvSnapshot, withPlatform, writeFileSync,
+  AGENT_DEFS, amp, assert, claude, codex, cursorAgent, detectAgents, grokBuild, join, mkdtempSync, rmSync, tmpdir, withEnvSnapshot, withPlatform, writeFileSync,
 } from './helpers/test-helpers.js';
 import { codexNeedsDangerFullAccessSandbox } from '../../src/runtimes/defs/codex.js';
 import { isKnownServiceTier } from '../../src/runtimes/models.js';
 import { readLocalAgentProfileDefs } from '../../src/runtimes/registry.js';
+
+// These tests intentionally replace PATH. Invoke the current Node directly
+// so both Windows command shims and Unix executables serve the same replies.
+function writeProbe(dir: string, name: string, replies: Record<string, [string, number]>, unknown = 0) {
+  const executable = join(dir, name);
+  const script = executable + '.cjs';
+  writeFileSync(script, `
+    const responses = ${JSON.stringify(replies)};
+    const args = process.argv.slice(2);
+    const reply = responses[args.slice(0, 2).join(' ')] ?? responses[args[0]];
+    if (reply) console.log(reply[0]);
+    process.exitCode = reply ? reply[1] : ${unknown};
+  `);
+  if (process.platform === 'win32') {
+    writeFileSync(executable + '.cmd', `@echo off\r\n"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+  } else {
+    writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
+  }
+}
 
 test('AGENT_DEFS ids are unique', () => {
   const ids = AGENT_DEFS.map((a) => a.id);
@@ -384,12 +403,9 @@ test('codex model picker includes current OpenAI choices in priority order', asy
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-models-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex 1.0.0"; exit 0; fi\nexit 0\n',
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex 1.0.0', 0],
+      });
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CODEX_BIN;
@@ -464,20 +480,11 @@ test('codex live model metadata falls back to static service tiers', async () =>
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-live-tier-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
-if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
-  printf '%s\\n' '{"models":[{"slug":"gpt-5.5","display_name":"GPT 5.5","visibility":"list"}]}'
-  exit 0
-fi
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; exit 0; fi
-exit 2
-`,
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex-cli 9.9.9', 0],
+        'login status': ['Logged in using ChatGPT', 0],
+        'debug models': ['{"models":[{"slug":"gpt-5.5","display_name":"GPT 5.5","visibility":"list"}]}', 0],
+      }, 2);
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CODEX_BIN;
@@ -503,17 +510,11 @@ test('claude probes auth status so rescans reflect CLI auth changes', async () =
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-claude-auth-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CLAUDE_BIN'], async () => {
-      const claudeBin = join(dir, 'claude');
-      writeFileSync(
-        claudeBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.168 (Claude Code)"; exit 0; fi
-if [ "$1" = "-p" ] && [ "$2" = "--help" ]; then echo "--include-partial-messages --add-dir"; exit 0; fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"authenticated":true,"source":"claude.ai"}'; exit 0; fi
-exit 0
-`,
-      );
-      chmodSync(claudeBin, 0o755);
+      writeProbe(dir, claude.bin, {
+        '--version': ['2.1.168 (Claude Code)', 0],
+        '-p --help': ['--include-partial-messages --add-dir', 0],
+        'auth status': ['{"authenticated":true,"source":"claude.ai"}', 0],
+      });
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CLAUDE_BIN;
@@ -534,17 +535,11 @@ test('claude API key env satisfies auth probe without requiring local login', as
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-claude-api-key-auth-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CLAUDE_BIN', 'ANTHROPIC_API_KEY'], async () => {
-      const claudeBin = join(dir, 'claude');
-      writeFileSync(
-        claudeBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.168 (Claude Code)"; exit 0; fi
-if [ "$1" = "-p" ] && [ "$2" = "--help" ]; then echo "--include-partial-messages --add-dir"; exit 0; fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"authenticated":false}'; exit 1; fi
-exit 0
-`,
-      );
-      chmodSync(claudeBin, 0o755);
+      writeProbe(dir, claude.bin, {
+        '--version': ['2.1.168 (Claude Code)', 0],
+        '-p --help': ['--include-partial-messages --add-dir', 0],
+        'auth status': ['{"authenticated":false}', 1],
+      });
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       process.env.ANTHROPIC_API_KEY = 'sk-anthropic';
@@ -571,16 +566,10 @@ test('codex probes login status so rescans reflect CLI auth changes', async () =
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-auth-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; exit 0; fi
-exit 0
-`,
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex-cli 9.9.9', 0],
+        'login status': ['Logged in using ChatGPT', 0],
+      });
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CODEX_BIN;
@@ -601,17 +590,11 @@ test('codex API key env satisfies auth probe without requiring local login', asy
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-api-key-auth-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN', 'CODEX_API_KEY'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
-if [ "$1" = "debug" ] && [ "$2" = "models" ]; then echo '{"models":[]}'; exit 0; fi
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Not logged in"; exit 1; fi
-exit 0
-`,
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex-cli 9.9.9', 0],
+        'debug models': ['{"models":[]}', 0],
+        'login status': ['Not logged in', 1],
+      });
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       process.env.CODEX_API_KEY = 'sk-codex';
@@ -736,20 +719,11 @@ test('codex detection surfaces live debug models separately from fallback models
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-live-models-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
-if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
-  printf '%s\\n' '{"models":[{"slug":"gpt-6-codex","display_name":"GPT-6 Codex","visibility":"list"}]}'
-  exit 0
-fi
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; exit 0; fi
-exit 2
-`,
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex-cli 9.9.9', 0],
+        'login status': ['Logged in using ChatGPT', 0],
+        'debug models': ['{"models":[{"slug":"gpt-6-codex","display_name":"GPT-6 Codex","visibility":"list"}]}', 0],
+      }, 2);
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CODEX_BIN;
@@ -774,19 +748,10 @@ test('codex detection enriches sparse live GPT-5.5 metadata from fallback tiers'
   const dir = mkdtempSync(join(tmpdir(), 'od-agents-codex-sparse-live-models-'));
   try {
     await withEnvSnapshot(['PATH', 'OD_AGENT_HOME', 'CODEX_BIN'], async () => {
-      const codexBin = join(dir, 'codex');
-      writeFileSync(
-        codexBin,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
-if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
-  printf '%s\\n' '{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list"}]}'
-  exit 0
-fi
-exit 2
-`,
-      );
-      chmodSync(codexBin, 0o755);
+      writeProbe(dir, codex.bin, {
+        '--version': ['codex-cli 9.9.9', 0],
+        'debug models': ['{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5","visibility":"list"}]}', 0],
+      }, 2);
       process.env.OD_AGENT_HOME = dir;
       process.env.PATH = dir;
       delete process.env.CODEX_BIN;

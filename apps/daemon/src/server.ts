@@ -915,6 +915,7 @@ import { registerHandoffRoutes } from './routes/handoff.js';
 
 import { TranscriptExportLockedError } from './transcript-export.js';
 import { runNimiDesign } from './nimi-design-ai.js';
+import { nimiDesignAgent } from './runtimes/registry.js';
 import { registerChatRoutes } from './routes/chat.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { composeRunTerminalHooks, createRunNoticeLog } from './runtimes/run-notices.js';
@@ -11774,7 +11775,7 @@ export async function startServer({
         'AGENT_UNAVAILABLE',
         `unknown agent: ${agentId}`,
       );
-    if (!def.bin && def.id !== 'nimi')
+    if (!def.bin && def !== nimiDesignAgent)
       return failRun('AGENT_UNAVAILABLE', 'agent has no binary');
     const byokOpenCodeProvider = def.id === 'byok-opencode'
       ? buildOpenCodeByokProviderConfig(
@@ -13192,7 +13193,7 @@ export async function startServer({
       composedPrompt: composed,
       clientInstructionPrompt,
     } = composedResult;
-    if (def.id === 'nimi') {
+    if (def === nimiDesignAgent) {
       const controller = new AbortController();
       run.nimiTask = controller;
       const send = (event, data) => {
@@ -13205,6 +13206,7 @@ export async function startServer({
         run.status = 'running';
         send('start', { runId: run.id, agentId: 'nimi', projectId, streamFormat: 'agent' });
         await runNimiDesign({
+          mediaExecution: run.mediaExecution,
           prompt: composed, projectsRoot: PROJECTS_DIR, projectId, metadata: projectRecord?.metadata,
           resourcesRoot: DAEMON_RESOURCE_ROOT ?? PROJECT_ROOT, onTool: event => send('agent', event),
           signal: controller.signal, onText: delta => send('agent', { type: 'text_delta', delta }),

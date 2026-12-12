@@ -15,12 +15,14 @@ vi.mock('@nimiplatform/app-shell', () => ({
 }));
 
 let reading: AbortSignal | undefined;
+let projects: { id: string; name: string }[];
 beforeEach(() => {
   reading = undefined;
+  projects = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
   shell.snapshot.webView.viewKey = 'first';
   shell.snapshot.runtime.status = 'connected';
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
-    if (url === '/api/projects') return Response.json({ projects: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] });
+    if (url === '/api/projects') return Response.json({ projects });
     if (url.endsWith('/files')) return Response.json({ files: [{ name: 'brief.html', mime: 'text/html', size: 5, mtime: 1 }] });
     if (url.endsWith('/conversations')) return Response.json({ conversations: [] });
     if (url.includes('/raw?')) {
@@ -57,4 +59,163 @@ it('keeps a brief on reconnect, separates project drafts and discards them on ac
   expect((await screen.findByLabelText('Design brief') as HTMLTextAreaElement).value).toBe('');
   act(() => { shell.dispatchEvent(new Event('nimi:revoked')); });
   expect(screen.queryByLabelText('Design brief')).toBeNull();
+});
+
+it('stops a pending file read if the selected project is no longer shared after reconnect', async () => {
+  render(<OpenDesignCompanion />);
+  fireEvent.click(await screen.findByText('brief.html'));
+  await waitFor(() => expect(reading).toBeDefined());
+  shell.snapshot.runtime.status = 'disconnected';
+  act(() => { document.dispatchEvent(new Event('nimi:state-change')); });
+  projects = [{ id: 'b', name: 'B' }];
+  shell.snapshot.runtime.status = 'connected';
+  act(() => { document.dispatchEvent(new Event('nimi:state-change')); });
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('b'));
+  expect(reading!.aborted).toBe(true);
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false));
+});
+
+it('keeps the next project name typed while creation is in progress', async () => {
+  render(<OpenDesignCompanion />);
+  await screen.findByText('brief.html');
+  const name = screen.getByLabelText('New project name') as HTMLInputElement;
+  fireEvent.change(name, { target: { value: 'Poster' } });
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByText('Create project'));
+  fireEvent.change(name, { target: { value: 'Slides' } });
+  const project = { id: 'new', name: 'Poster' };
+  projects.unshift(project);
+  finish(Response.json({ project }));
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('new'));
+  expect(name.value).toBe('Slides');
+});
+
+it('checks a running design again after a temporary outage without submitting a second brief', async () => {
+  render(<OpenDesignCompanion />);
+  await screen.findByText('brief.html');
+  const brief = screen.getByLabelText('Design brief') as HTMLTextAreaElement;
+  const submit = screen.getByText('Send to project') as HTMLButtonElement;
+  const request = vi.mocked(fetch);
+  const original = request.getMockImplementation()!;
+  let checks = 0;
+  request.mockImplementation(async (url, init) => {
+    if (url === '/api/runs') return Response.json({ runId: 'first' });
+    if (url === '/api/runs/first') {
+      if (++checks === 1) return new Response(null, { status: 502 });
+      return Response.json({ status: 'succeeded' });
+    }
+    return original(url, init);
+  });
+  fireEvent.change(brief, { target: { value: 'Poster' } });
+  fireEvent.click(submit);
+  await screen.findByRole('alert');
+  fireEvent.change(brief, { target: { value: 'Make the title bigger' } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(screen.getByText('Refresh'));
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  expect(checks).toBe(2);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(brief.value).toBe('Make the title bigger');
+  expect(request.mock.calls.filter(([url]) => url === '/api/runs')).toHaveLength(1);
+});
+
+it('lets the user continue after the PC confirms a run no longer exists', async () => {
+  render(<OpenDesignCompanion />);
+  await screen.findByText('brief.html');
+  const brief = screen.getByLabelText('Design brief');
+  const submit = screen.getByText('Send to project') as HTMLButtonElement;
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ runId: 'removed' }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  fireEvent.change(brief, { target: { value: 'Poster' } });
+  fireEvent.click(submit);
+  expect((await screen.findByRole('alert')).textContent).toContain('no longer available');
+  fireEvent.change(brief, { target: { value: 'Slides' } });
+  expect(submit.disabled).toBe(false);
+});
+
+it('submits to the displayed conversation and waits for the current thread after refresh', async () => {
+  const request = vi.mocked(fetch);
+  const original = request.getMockImplementation()!;
+  let finish!: (value: Response) => void;
+  const thread = new Promise<Response>(resolve => { finish = resolve; });
+  const briefs: unknown[] = [];
+  let refresh = false;
+  request.mockImplementation(async (url, init) => {
+    if (url === '/api/projects/a/conversations') {
+      return refresh ? thread : Response.json({ conversations: [{ id: 'recent' }, { id: 'oldest' }] });
+    }
+    if (url === '/api/projects/a/conversations/recent/messages') {
+      return Response.json({ messages: [{ role: 'assistant', content: 'Recent design' }] });
+    }
+    if (url === '/api/runs') {
+      briefs.push(JSON.parse(String(init?.body)));
+      return Response.json({ runId: 'run' });
+    }
+    if (url === '/api/runs/run') return Response.json({ status: 'succeeded' });
+    return original(url, init);
+  });
+  render(<OpenDesignCompanion />);
+  await screen.findByText('Recent design');
+  const brief = screen.getByLabelText('Design brief');
+  const submit = screen.getByText('Send to project') as HTMLButtonElement;
+  fireEvent.change(brief, { target: { value: 'Add a heading' } });
+  refresh = true;
+  fireEvent.click(screen.getByText('Refresh'));
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(briefs).toEqual([]);
+  refresh = false;
+  finish(Response.json({ conversations: [{ id: 'recent' }, { id: 'oldest' }] }));
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(briefs).toEqual([
+    expect.objectContaining({ projectId: 'a', conversationId: 'recent', message: 'Add a heading' }),
+  ]));
+});
+
+it('reuses the request ID for a lost response, but starts a new request after confirmation', async () => {
+  const request = vi.mocked(fetch);
+  const original = request.getMockImplementation()!;
+  const submissions: Array<{ conversationId: string; clientRequestId: string }> = [];
+  request.mockImplementation(async (url, init) => {
+    if (url === '/api/projects/a/conversations') {
+      const leaf = { id: 'leaf' };
+      const photos = { id: 'photos' };
+      return Response.json({ conversations: submissions.length ? [photos, leaf] : [leaf, photos] });
+    }
+    if (url === '/api/projects/a/conversations/leaf/messages' || url === '/api/projects/a/conversations/photos/messages') {
+      return Response.json({ messages: [{ role: 'assistant', content: url.includes('/leaf/') ? 'Leaves' : 'Photos' }] });
+    }
+    if (url === '/api/runs') {
+      submissions.push(JSON.parse(String(init?.body)));
+      if (submissions.length === 1) throw new TypeError('Connection closed');
+      return Response.json({ runId: 'first' });
+    }
+    if (url === '/api/runs/first') return Response.json({ status: 'succeeded' });
+    return original(url, init);
+  });
+  render(<OpenDesignCompanion />);
+  await screen.findByText('brief.html');
+  const brief = screen.getByLabelText('Design brief') as HTMLTextAreaElement;
+  const submit = screen.getByText('Send to project') as HTMLButtonElement;
+  fireEvent.change(brief, { target: { value: 'Draw a leaf' } });
+  fireEvent.click(submit);
+  await screen.findByRole('alert');
+  expect(submissions).toHaveLength(1);
+  expect(brief.value).toBe('Draw a leaf');
+  // The PC starts work on another conversation before the browser reconnects.
+  fireEvent.click(screen.getByText('Refresh'));
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  expect(screen.getByText('Leaves')).toBeTruthy();
+  fireEvent.click(submit);
+  await waitFor(() => expect(brief.value).toBe(''));
+  expect(submissions[0]!.clientRequestId).toBeTruthy();
+  expect(submissions[1]).toEqual(submissions[0]);
+  fireEvent.change(brief, { target: { value: 'Draw a leaf' } });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(submissions).toHaveLength(3));
+  expect(submissions[2]!.clientRequestId).not.toBe(submissions[0]!.clientRequestId);
 });

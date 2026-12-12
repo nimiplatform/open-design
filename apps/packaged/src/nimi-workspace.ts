@@ -14,6 +14,7 @@ export class OpenDesignWorkspace {
   apiUrl?: URL;
   readonly token = randomBytes(32).toString('hex');
   private readonly lifetime = new AbortController();
+  readonly signal = this.lifetime.signal;
   private worker?: ChildProcess;
 
   async start(services: NimiElectronAppBusinessServices, root: string, profile: string, rendererOrigin: string, packaged: boolean) {
@@ -54,13 +55,14 @@ export class OpenDesignWorkspace {
     worker.stderr?.setEncoding('utf8').pipe(process.stderr);
     const calls = new Map<string, AbortController>();
     worker.on('message', (message: { kind: string; id: string; operation: string; input: unknown; url?: string }) => {
+      if (signal.aborted) return;
       if (message.kind === 'ready' && message.url) {
         this.apiUrl = new URL(message.url);
         ready.resolve();
         return;
       }
       if (message.kind === 'cancel') { calls.get(message.id)?.abort(); return; }
-      if (message.kind !== 'request' || signal.aborted) return;
+      if (message.kind !== 'request') return;
       const controller = new AbortController();
       calls.set(message.id, controller);
       const active = AbortSignal.any([signal, controller.signal]);
@@ -91,16 +93,20 @@ export class OpenDesignWorkspace {
       const reply = (data: object) => { if (worker.connected && !signal.aborted) worker.send({ kind: 'reply', id: message.id, ...data }); };
       void execute().then(value => reply({ value }), error => reply({ error: error instanceof Error ? error.message : String(error) })).finally(() => calls.delete(message.id));
     });
-    worker.once('exit', (code, reason) => {
+    const shutdown = (error: Error) => {
       this.apiUrl = undefined;
-      ready.reject(new Error('OpenDesign workspace exited during startup'));
-      if (!signal.aborted) console.error('[OpenDesign workspace] exited', code, reason);
-    });
-    worker.once('error', error => ready.reject(error));
+      this.lifetime.abort();
+      calls.clear();
+      ready.reject(error);
+    };
+    worker.once('disconnect', () => shutdown(new Error('OpenDesign workspace disconnected.')));
+    worker.once('exit', () => shutdown(new Error('OpenDesign workspace exited.')));
+    worker.once('error', shutdown);
     await ready.promise;
   }
 
   stop() {
+    this.apiUrl = undefined;
     this.lifetime.abort();
     if (this.worker?.connected) this.worker.disconnect();
     this.worker?.kill();

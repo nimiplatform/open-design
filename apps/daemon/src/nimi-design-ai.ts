@@ -1,27 +1,47 @@
 import path from 'node:path';
+import { DESIGN_MEDIA_SLOTS, mediaExecutionPolicyForProjectMetadata, type MediaExecutionPolicy, type ProjectMetadata } from '@open-design/contracts';
+import { mediaPolicyDenial } from './media/policy.js';
 import { designResource, listDesignResources, readDesignResource } from './nimi-design-resources.js';
 import { generateNimiProjectMedia } from './media/nimi.js';
 import { callDesignHost } from './nimi-host-client.js';
 import { listFiles, readProjectFile, resolveProjectDir, writeProjectFile } from './projects.js';
 import type { NimiLocalAppTextTurnInput, NimiLocalAppTextTurnItem, NimiLocalAppScenarioExecuteResult } from '@nimiplatform/sdk/app';
 
-const tools: NimiLocalAppTextTurnInput['tools'] = [
-  {
+type MediaKind = keyof typeof DESIGN_MEDIA_SLOTS;
+function mediaKinds(policy: MediaExecutionPolicy, metadata?: ProjectMetadata) {
+  // Browser briefs rely on the project selection. A run may narrow it further.
+  const project = mediaExecutionPolicyForProjectMetadata(metadata);
+  return (Object.keys(DESIGN_MEDIA_SLOTS) as MediaKind[]).filter(kind => {
+    const surface = kind === 'image' || kind === 'video' ? kind : 'audio';
+    if (surface === 'audio' && project?.allowedSurfaces && metadata?.audioKind && metadata.audioKind !== kind) return false;
+    const target = { surface, model: DESIGN_MEDIA_SLOTS[kind].id } as const;
+    return !mediaPolicyDenial(policy, target) && !(project && mediaPolicyDenial(project, target));
+  });
+}
+
+function designTools(kinds: MediaKind[]) {
+  const speech = kinds.includes('speech');
+  const tools: Array<NonNullable<NimiLocalAppTextTurnInput['tools']>[number]> = [];
+  if (speech) tools.push({
     type: 'function', name: 'list_voices', description: 'List preset voices and supported languages for the configured Nimi speech model.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    type: 'function', name: 'generate_media', description: 'Generate media and save it in the current project. For narration use a voice ID returned by list_voices.',
+  });
+  if (kinds.length) tools.push({
+    type: 'function', name: 'generate_media', description: 'Generate media and save it in the project.' + (speech ? ' For narration use a voice ID returned by list_voices.' : ''),
     inputSchema: {
       type: 'object', properties: {
-        kind: { type: 'string', enum: ['image', 'video', 'speech', 'music', 'sfx'] }, prompt: { type: 'string' },
+        kind: { type: 'string', enum: kinds }, prompt: { type: 'string' },
         duration: { type: 'number' }, output: { type: 'string' }, loop: { type: 'boolean' }, promptInfluence: { type: 'number', minimum: 0, maximum: 1 },
         image: { type: 'string' }, images: { type: 'array', items: { type: 'string' } },
         aspect: { type: 'string' }, quality: { type: 'string' }, resolution: { type: 'string' },
         voice: { type: 'string' }, language: { type: 'string' },
       }, required: ['kind', 'prompt'], additionalProperties: false,
     },
-  },
+  });
+  return [...tools, ...projectTools];
+}
+
+const projectTools: NonNullable<NimiLocalAppTextTurnInput['tools']> = [
   { type: 'function', name: 'list_files', description: 'List project files or a bundled design resource directory. Use offset to continue a long listing.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false } },
   { type: 'function', name: 'copy_asset', description: 'Copy a bundled template asset into the project. Use read_file for text you need to inspect.', inputSchema: { type: 'object', properties: { source: { type: 'string' }, destination: { type: 'string' } }, required: ['source','destination'], additionalProperties: false } },
   { type: 'function', name: 'read_file', description: 'Read a UTF-8 project file or a bundled design resource named in the brief.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false } },
@@ -30,10 +50,13 @@ const tools: NimiLocalAppTextTurnInput['tools'] = [
 
 export async function runNimiDesign(input: {
   resourcesRoot?: string;
+  mediaExecution: MediaExecutionPolicy;
   onTool?: (event: { type: 'tool_use'; id: string; name: string; input: object } | { type: 'tool_result'; toolUseId: string; content: string; isError: boolean }) => void;
   prompt: string; projectsRoot: string; projectId: string; metadata: Parameters<typeof readProjectFile>[3];
   signal: AbortSignal; onText: (text: string) => void;
 }) {
+  const kinds = mediaKinds(input.mediaExecution, input.metadata);
+  const tools = designTools(kinds);
   const projectDirectory = resolveProjectDir(input.projectsRoot, input.projectId, input.metadata);
   const projectPath = (name: string) => path.isAbsolute(name) ? path.relative(projectDirectory, name) : name;
   let lastFailedTool = '';
@@ -66,10 +89,12 @@ export async function runNimiDesign(input: {
         const summary = Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'content' && key !== 'prompt'));
         input.onTool?.({ type: 'tool_use', id: call.id, name: call.name, input: summary });
         if (call.name === 'list_voices') {
+          if (!kinds.includes('speech')) throw new Error('Speech is not allowed for this run.');
           answer = JSON.stringify(await callDesignHost('voice.options', {}, input.signal));
         } else if (call.name === 'generate_media') {
-          const kind = args.kind;
-          if ((kind !== 'image' && kind !== 'video' && kind !== 'music' && kind !== 'sfx' && kind !== 'speech') || typeof args.prompt !== 'string') throw new Error('Invalid media request');
+          const kind = kinds.find(candidate => candidate === args.kind);
+          if (!kind) throw new Error('This media type is not allowed for this run.');
+          if (typeof args.prompt !== 'string') throw new Error('Invalid media request');
           const result = await generateNimiProjectMedia({
             projectsRoot: input.projectsRoot, projectId: input.projectId, metadata: input.metadata,
             surface: kind === 'image' || kind === 'video' ? kind : 'audio',
@@ -116,7 +141,7 @@ export async function runNimiDesign(input: {
         const message = error instanceof Error ? error.message : String(error);
         input.onTool?.({ type: 'tool_result', toolUseId: call.id, content: message, isError: true });
         const failedTool = JSON.stringify([call.name, call.arguments, message]);
-        if (call.name === 'generate_media' || input.signal.aborted || lastFailedTool === failedTool) throw error;
+        if (call.name === 'generate_media' || call.name === 'list_voices' || input.signal.aborted || lastFailedTool === failedTool) throw error;
         lastFailedTool = failedTool;
         failed = true;
         answer = error instanceof Error ? error.message : String(error);

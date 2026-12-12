@@ -445,7 +445,7 @@ import {
   effectiveAgentModelId,
   selectedAssistantIdentity as resolveSelectedAssistantIdentity,
 } from './agentModelSelection';
-import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
+import { mediaExecutionPolicyForProjectMetadata } from '@open-design/contracts';
 import { mediaModelProviderId } from '../media/models';
 import { byokProviderRequiresApiKey } from '../utils/byokProvider';
 import {

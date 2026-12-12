@@ -99,11 +99,12 @@ void app.whenReady().then(async () => {
       activeForwarder ? activeForwarder.close() : Promise.resolve(),
     ]);
   };
-  const stopWorkspace = async () => {
-    await stopTunnel();
-    workspace?.stop();
+  const stopWorkspace = () => {
+    const active = workspace;
     workspace = undefined;
     startup = undefined;
+    active?.stop();
+    return stopTunnel();
   };
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = details.requestHeaders;
@@ -134,6 +135,9 @@ void app.whenReady().then(async () => {
       if (workspace) return;
       const active = new OpenDesignWorkspace(() => desktop, desktopAuth);
       workspace = active;
+      active.signal.addEventListener('abort', () => {
+        if (workspace === active) void stopWorkspace();
+      }, { once: true });
       const generation = ++tunnelGeneration;
       startup = active.start(
         services,

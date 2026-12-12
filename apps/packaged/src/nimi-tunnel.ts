@@ -56,16 +56,11 @@ export type OpenDesignTunnelForwarder = Readonly<{
   close: () => Promise<void>;
 }>;
 
-/**
- * Matches the legacy `nimi-integration.ts` personal project predicate:
- * only personal managed projects (`!workspaceId && !metadata?.baseDir`) may be
- * enumerated, read, or targeted by remote tunnel requests. Imported OS folders
- * and team workspace projects are strictly forbidden over the remote tunnel.
- */
+// A PC folder selected for a local project does not grant the browser access.
 export function isPersonalOpenDesignProject(project: OpenDesignProjectSummary | null | undefined): boolean {
   if (!project || typeof project.id !== 'string' || project.id.length === 0) return false;
   if (project.workspaceId) return false;
-  if (project.metadata?.baseDir) return false;
+  if (project.metadata?.baseDir || project.metadata?.linkedDirs?.length) return false;
   return true;
 }
 
@@ -321,6 +316,7 @@ async function fetchUpstreamInternal(
   targetHost: string,
   token: string,
   reqPath: string,
+  signal: AbortSignal,
 ): Promise<UpstreamFetchResult> {
   return await new Promise<UpstreamFetchResult>((resolve, reject) => {
     const upstreamReq = http.request(
@@ -329,6 +325,7 @@ async function fetchUpstreamInternal(
         port: targetPort,
         method: 'GET',
         path: reqPath,
+        signal,
         headers: {
           host: targetHost,
           'x-open-design-workspace': `Bearer ${token}`,
@@ -366,8 +363,8 @@ async function fetchUpstreamInternal(
 /**
  * Localhost-only reverse proxy used exclusively as the `baseUrl` target of Kit's
  * `startLocalAppTunnel()`. It enforces the exact OpenDesign route allowlist,
- * restricts all remote project/run operations to personal managed projects
- * (`!workspaceId && !metadata?.baseDir`), and injects the private per-session
+ * restricts remote operations to personal projects without linked folders,
+ * and injects the private per-session
  * `X-Open-Design-Workspace` bearer header so the daemon retains its loopback
  * authentication boundary while rejecting browser CSRF.
  */
@@ -384,10 +381,10 @@ export async function createOpenDesignTunnelForwarder(options: {
   const targetPort = Number(target.port);
   const targetHost = target.host;
   let boundHost = '';
-  let closed = false;
+  const lifetime = new AbortController();
 
   const isAuthorizedTunnelRequest = (req: IncomingMessage): boolean => {
-    if (closed) return false;
+    if (lifetime.signal.aborted) return false;
     if (!isLoopbackAddress(req.socket.remoteAddress)) return false;
     if (!boundHost || req.headers.host !== boundHost) return false;
     if (hasForbiddenBrowserHeader(req.headers)) return false;
@@ -401,14 +398,14 @@ export async function createOpenDesignTunnelForwarder(options: {
     personalIds: Set<string>;
     headers: IncomingHttpHeaders;
   } | null> => {
-    const response = await fetchUpstreamInternal(targetPort, targetHost, options.token, '/api/projects');
+    const response = await fetchUpstreamInternal(targetPort, targetHost, options.token, '/api/projects', lifetime.signal);
     if (response.status !== 200 || !isPlainRecord(response.json) || !Array.isArray(response.json.projects)) {
       return null;
     }
     const personalProjects = (response.json.projects as OpenDesignProjectSummary[]).filter(isPersonalOpenDesignProject);
     const personalIds = new Set(personalProjects.map((project) => project.id));
     return {
-      payload: { ...response.json, projects: personalProjects },
+      payload: { projects: personalProjects.map(({ id, name }) => ({ id, name })) },
       personalIds,
       headers: response.headers,
     };
@@ -419,6 +416,7 @@ export async function createOpenDesignTunnelForwarder(options: {
       {
         hostname: '127.0.0.1',
         port: targetPort,
+        signal: lifetime.signal,
         method: req.method,
         path: req.url,
         headers: buildForwardedHeaders(
@@ -546,7 +544,7 @@ export async function createOpenDesignTunnelForwarder(options: {
         return;
       }
       const [runRes, catalog] = await Promise.all([
-        fetchUpstreamInternal(targetPort, targetHost, options.token, `/api/runs/${encodeURIComponent(runId)}`),
+        fetchUpstreamInternal(targetPort, targetHost, options.token, `/api/runs/${encodeURIComponent(runId)}`, lifetime.signal),
         fetchPersonalProjectCatalog(),
       ]);
       if (runRes.status === 404) {
@@ -589,7 +587,7 @@ export async function createOpenDesignTunnelForwarder(options: {
       }
       const rawBody = await readRequestBody(req, MAX_CANCEL_RUN_BODY_BYTES);
       const [runRes, catalog] = await Promise.all([
-        fetchUpstreamInternal(targetPort, targetHost, options.token, `/api/runs/${encodeURIComponent(runId)}`),
+        fetchUpstreamInternal(targetPort, targetHost, options.token, `/api/runs/${encodeURIComponent(runId)}`, lifetime.signal),
         fetchPersonalProjectCatalog(),
       ]);
       if (runRes.status === 404) {
@@ -650,8 +648,8 @@ export async function createOpenDesignTunnelForwarder(options: {
   return Object.freeze({
     baseUrl: `http://${boundHost}`,
     close: async () => {
-      if (closed) return;
-      closed = true;
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
       if (typeof server.closeAllConnections === 'function') {
         server.closeAllConnections();
       }
