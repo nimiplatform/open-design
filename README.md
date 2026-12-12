@@ -29,11 +29,11 @@
 
 This fork includes [Open Design v0.27.3](https://github.com/nexu-io/open-design/releases/tag/open-design-v0.27.3) at 2fadcd53 and the later upstream main baseline 829d4c6. The Windows desktop app uses the original OpenDesign project workspace, file tools and exports. Local data belongs to the OpenDesign daemon. Nimi handles design turns and model selections. The browser companion connects to the primary PC for personal managed projects.
 
-Use Node 24.22.3 and pnpm 10.34.7. The shared Windows development archives for App Tools, Kit, SDK and the matching native binding are selected in `pnpm-workspace.yaml`; the lockfile records their integrities. Place the Nimi checkout next to `nimi-apps` with its `.nimi/local/pc-wave-tarballs/` directory populated, then run `pnpm install --frozen-lockfile`. A macOS arm64 build requires its own matching native archive.
+Use the Node and pnpm versions declared in `package.json`. Run `pnpm install --frozen-lockfile` to install the public SDK, Kit, App Shell and App Tools packages. For native builds use the binding for the target platform.
 
-Run `pnpm exec nimi-app dev --shell electron` with a compatible Home running. To reopen the same data, use `--list-registrations` and then `--resume <selector>`. Use `pnpm dev:web` for the browser companion. Its declared development origins are dedicated to OpenDesign. Set `NIMI_WEB_TLS_CERT` and `NIMI_WEB_TLS_KEY` to certificate files trusted for the selected hostname. The official and local Realm sources have separate hostnames. Public source review is pending.
+Enable Developer Mode in Nimi Home and run `pnpm dev`. Use `pnpm exec nimi-app dev --list-registrations` and `pnpm exec nimi-app dev --shell electron --resume <selector>` to reopen existing projects. For `pnpm dev:web`, use the registered development hostname and a trusted certificate for that hostname. The development and production sources use separate origins.
 
-The desktop design assistant can list, read and write project files and request media generation. Native conversations owned by external coding agents remain available upstream. Sound effects use `audio.sound_effect.generate` on a compatible Runtime. For release engineering run `pnpm exec nimi-app check`, `pnpm exec nimi-app test` and the declared native build/pack targets. Public release preflight requires the candidate packages to be published on npm.
+The Nimi button at the window edge opens model settings. The desktop assistant can read and edit project files and request images, video, speech, music or sound effects. Use the desktop for shared projects, editing multiple files or running previews with scripts. See [the app introduction](NIMI_APP.md). Check a build with `pnpm exec nimi-app check --production`, `pnpm run typecheck` and `pnpm run test:app`.
 
 ## What is OpenDesign
 

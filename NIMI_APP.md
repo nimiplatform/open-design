@@ -16,7 +16,7 @@ Use the Nimi button to check the connection or sign out. When the connection rec
 
 ## Your projects and models
 
-The desktop app stores project files, chat history and SQLite data on the primary PC, under the operating system’s application data directory in `OpenDesign Nimi/workspaces`. It keeps a workspace identifier in Nimi storage. Development registrations and installed apps have separate identities and may open different workspaces. To reopen development data, resume the same registration. Imported folders and exported files remain at the locations you select.
+OpenDesign keeps project files and conversations on your primary PC. Nimi stores the workspace identifier. Development registrations and installed apps have separate identities and may open different workspaces. To reopen development data, resume the same registration. Imported folders and exported files remain at the locations you select.
 
 Nimi uses the model route you select. External coding-agent logins from the upstream edition do not carry over. Business sharing and collaboration have separate account and privacy settings. Review **Settings → Privacy** before sharing usage information or conversation content.
 
