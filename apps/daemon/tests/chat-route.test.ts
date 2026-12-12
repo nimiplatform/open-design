@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { delimiter, join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { holdTestAgent, openCodeProbe, removeFakeAgent } from './helpers/stalled-agent.js';
 import {
   composeLiveInstructionPrompt,
   describeStablePromptCache,
@@ -68,7 +69,7 @@ async function withFakeAgent<T>(
   } finally {
     process.env.PATH = oldPath;
     killProcessesUsingPath(dir);
-    await fsp.rm(dir, { recursive: true, force: true });
+    await removeFakeAgent(dir);
   }
 }
 
@@ -3575,9 +3576,10 @@ process.exit(0);
       await withFakeAgent(
         'opencode',
         `
+${openCodeProbe}
 console.log(JSON.stringify({ type: 'step_start' }));
 process.on('SIGTERM', () => process.exit(143));
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
         async () => {
           const createResponse = await fetch(`${baseUrl}/api/runs`, {
@@ -3848,9 +3850,10 @@ setTimeout(() => {
       await withFakeAgent(
         'opencode',
         `
+${openCodeProbe}
 console.log(JSON.stringify({ type: 'step_start' }));
 process.on('SIGTERM', () => {});
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
         async () => {
           const createResponse = await fetch(`${baseUrl}/api/runs`, {
@@ -4630,8 +4633,9 @@ describe('daemon run creation during shutdown', () => {
       await withFakeAgent(
         'opencode',
         `
+${openCodeProbe}
 process.on('SIGTERM', () => {});
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
         async () => {
           const activeResponse = await fetch(`${started.url}/api/runs`, {

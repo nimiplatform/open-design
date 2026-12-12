@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Socks5ProxyAgent } from 'undici';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { holdTestAgent, openCodeProbe, removeFakeAgent, waitForTestAgentExit } from './helpers/stalled-agent.js';
 import * as platform from '@open-design/platform';
 
 const { resolveSystemProxyEnvMock } = vi.hoisted(() => ({
@@ -107,7 +108,7 @@ async function withFakeAgent<T>(
     return await run();
   } finally {
     process.env.PATH = oldPath;
-    await fsp.rm(dir, { recursive: true, force: true });
+    await removeFakeAgent(dir);
   }
 }
 
@@ -143,7 +144,7 @@ async function withOnlyFakeAgent<T>(
     else process.env.OD_AGENT_HOME = oldAgentHome;
     if (oldClaudeBin === undefined) delete process.env.CLAUDE_BIN;
     else process.env.CLAUDE_BIN = oldClaudeBin;
-    await fsp.rm(dir, { recursive: true, force: true });
+    await removeFakeAgent(dir);
   }
 }
 
@@ -190,19 +191,6 @@ async function waitForFile(file: string, timeoutMs = 5_000): Promise<void> {
     }
   }
   throw new Error(`Timed out waiting for ${file}`);
-}
-
-async function waitForPidToExit(pid: number, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`Timed out waiting for process ${pid} to exit`);
 }
 
 beforeAll(async () => {
@@ -4018,9 +4006,10 @@ if (args[0] === 'models') {
   console.log('ollama/qwen3.5-9b');
   process.exit(0);
 }
+${openCodeProbe}
 console.error('Cannot connect to API: Unable to connect. Is the computer able to access the url?');
 console.log('UNRELATED_STDOUT_TAIL_MARKER');
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
       async () => {
         const result = await testAgentConnection({
@@ -4060,8 +4049,9 @@ if (args[0] === 'models') {
   console.log('ollama/qwen3.5-9b');
   process.exit(0);
 }
+${openCodeProbe}
 console.error(${JSON.stringify(stderrLine)});
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
         async () => {
           const result = await testAgentConnection({
@@ -4507,6 +4497,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
       await withFakeCodex(
         `
 const fs = require('node:fs');
+if (process.argv.includes('--help')) process.exit(0);
 if (process.argv[2] === '--version') {
   console.log('codex-cli 9.9.9');
   process.exit(0);
@@ -4522,9 +4513,9 @@ if (process.argv[2] === 'login' && process.argv[3] === 'status') {
 process.on('SIGTERM', () => {
   fs.writeFileSync(${JSON.stringify(termFile)}, 'term');
 });
+${holdTestAgent}
 // The pid marker is the readiness signal for signal-handler installation.
 fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-setInterval(() => {}, 1000);
 `,
         async () => {
           const controller = new AbortController();
@@ -4545,17 +4536,12 @@ setInterval(() => {}, 1000);
             ok: false,
             kind: 'timeout',
           });
+          // Verify cancellation before removing the fixture can release the runner.
+          await waitForTestAgentExit(Number(await fsp.readFile(pidFile, 'utf8')));
         },
       );
       if (process.platform !== 'win32') {
         await expect(fsp.readFile(termFile, 'utf8')).resolves.toBe('term');
-      }
-      const pid = Number(await fsp.readFile(pidFile, 'utf8'));
-      if (process.platform === 'win32') {
-        process.kill(pid, 'SIGKILL');
-        await waitForPidToExit(pid);
-      } else {
-        expect(() => process.kill(pid, 0)).toThrow();
       }
     } finally {
       await fsp.rm(markerDir, { recursive: true, force: true });
