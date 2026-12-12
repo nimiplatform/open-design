@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { previewResponse } from '../helpers/project-preview';
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,8 +38,8 @@ function completedMessage(): ChatMessage {
 }
 
 beforeEach(() => {
-  // Let the real cover component pass its HEAD probe and mount the iframe.
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 200 })));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    previewResponse(input) ?? new Response('', { status: 200 })));
 });
 
 afterEach(() => {
@@ -70,7 +71,7 @@ describe('OPEND-2769 artifact card cache identity', () => {
     const card = screen.getByTestId(`artifact-card-${ARTIFACT}`);
     const firstUrl = await waitFor(() => {
       const src = card.querySelector('iframe')?.getAttribute('src');
-      expect(src).toContain(`/api/projects/${PROJECT_ID}/raw/${ARTIFACT}`);
+      expect(src).toContain(`/api/projects/${PROJECT_ID}/preview/scope-live/${ARTIFACT}`);
       return src;
     });
 
@@ -78,7 +79,7 @@ describe('OPEND-2769 artifact card cache identity', () => {
 
     await waitFor(() => {
       const src = card.querySelector('iframe')?.getAttribute('src');
-      expect(src).toContain(`/api/projects/${PROJECT_ID}/raw/${ARTIFACT}`);
+      expect(src).toContain(`/api/projects/${PROJECT_ID}/preview/scope-live/${ARTIFACT}`);
       expect(src).not.toBe(firstUrl);
     });
   });
@@ -106,6 +107,7 @@ describe('OPEND-2769 artifact card cache identity', () => {
     );
     const { rerender } = render(view(FIRST_REVISION));
     const card = screen.getByTestId(`artifact-card-${ARTIFACT}`);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/preview-url?'))).toBe(false);
     expect(card.querySelector('img')?.getAttribute('src')).toBe(COVER_URL);
 
     rerender(view(NEXT_REVISION));

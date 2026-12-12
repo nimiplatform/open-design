@@ -397,7 +397,7 @@ app.whenReady().then(() => {
       // Same flags as every other probe in this file: the CI runner has no
       // usable Chromium sandbox or GPU, and a probe that asks for either can
       // exit before `app.whenReady()` with nothing on stdout.
-      const electronArgs = [probeDir, '--no-sandbox', '--disable-gpu'];
+      const electronArgs = [probeDir, `--user-data-dir=${join(probeDir, 'profile')}`, '--no-sandbox', '--disable-gpu'];
       const command = process.platform === 'linux' ? 'xvfb-run' : electronPath;
       const args = process.platform === 'linux' ? ['-a', electronPath, ...electronArgs] : electronArgs;
       let stderr: string;
@@ -1558,6 +1558,7 @@ app.whenReady().then(async () => {
     )).trim();
     const electronPath = join(desktopRoot, 'node_modules', 'electron', 'dist', electronRelativePath);
     const electronArgs = [
+      `--user-data-dir=${join(probeDir, 'profile')}`,
       '--force-device-scale-factor=2',
       '--no-sandbox',
       '--disable-gpu',
@@ -1726,7 +1727,7 @@ app.whenReady().then(async () => {
       'utf8',
     )).trim();
     const electronPath = join(desktopRoot, 'node_modules', 'electron', 'dist', electronRelativePath);
-    const electronArgs = [probeDir, '--no-sandbox', '--disable-gpu'];
+    const electronArgs = [probeDir, `--user-data-dir=${join(probeDir, 'profile')}`, '--no-sandbox', '--disable-gpu'];
     const command = process.platform === 'linux' ? 'xvfb-run' : electronPath;
     const args = process.platform === 'linux' ? ['-a', electronPath, ...electronArgs] : electronArgs;
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -3199,7 +3200,7 @@ app.whenReady().then(async () => {
       'utf8',
     )).trim();
     const electronPath = join(desktopRoot, 'node_modules', 'electron', 'dist', electronRelativePath);
-    const electronArgs = [probeDir, '--no-sandbox', '--disable-gpu'];
+    const electronArgs = [probeDir, `--user-data-dir=${join(probeDir, 'profile')}`, '--no-sandbox', '--disable-gpu'];
     const command = process.platform === 'linux' ? 'xvfb-run' : electronPath;
     const args = process.platform === 'linux' ? ['-a', electronPath, ...electronArgs] : electronArgs;
     const env: NodeJS.ProcessEnv = {

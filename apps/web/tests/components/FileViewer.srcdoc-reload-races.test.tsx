@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { previewResponse } from '../helpers/project-preview';
 // Race condition regression tests for the prevSourceBeforeReloadRef approach
 // introduced in commit 65fe10d1a (PR #4652).
 //
@@ -206,6 +207,8 @@ function deferredFetch(): { handle: FetchHandle; stub: typeof fetch } {
         : input instanceof Request
           ? input.url
           : String(input);
+    const preview = previewResponse(url);
+    if (preview) return preview;
     if (url.startsWith(RAW_URL_PREFIX)) {
       return new Promise<Response>((ok) => {
         resolveRequest = ok;
@@ -225,6 +228,8 @@ function fetchReturning(html: string) {
         : input instanceof Request
           ? input.url
           : String(input);
+    const preview = previewResponse(url);
+    if (preview) return preview;
     if (url.startsWith(RAW_URL_PREFIX)) {
       return new Response(html, { status: 200 });
     }
@@ -697,7 +702,7 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
       expect(frame.getAttribute('data-od-render-mode')).toBe('url-load');
       expect(frame.getAttribute('data-od-active')).toBe('true');
       const src = new URL(frame.getAttribute('src') ?? '', 'http://localhost');
-      expect(src.pathname).toBe('/api/projects/project-1/raw/prototypes/booking/index.html');
+      expect(src.pathname).toBe('/api/projects/project-1/preview/scope-live/prototypes/booking/index.html');
       expect(src.searchParams.getAll('odPreviewBridge')).toEqual([
         'scroll',
         'selection',
@@ -1156,6 +1161,9 @@ describe('FileViewer srcDoc reload — prevSourceBeforeReloadRef race conditions
           : input instanceof Request
             ? input.url
             : String(input);
+
+      const preview = previewResponse(url);
+      if (preview) return preview;
 
       // File-write (save) POST — record and return success.
       if (url.includes('/api/projects/project-1/files') && init?.method === 'POST') {

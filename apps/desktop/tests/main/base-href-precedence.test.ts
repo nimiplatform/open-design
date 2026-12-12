@@ -195,7 +195,7 @@ app.whenReady().then(async () => {
       'utf8',
     )).trim();
     const electronPath = join(desktopRoot, 'node_modules', 'electron', 'dist', electronRelativePath);
-    const electronArgs = [probeDir, '--no-sandbox', '--disable-gpu'];
+    const electronArgs = [probeDir, `--user-data-dir=${join(probeDir, 'profile')}`, '--no-sandbox', '--disable-gpu'];
     const command = process.platform === 'linux' ? 'xvfb-run' : electronPath;
     const args = process.platform === 'linux' ? ['-a', electronPath, ...electronArgs] : electronArgs;
     const env: NodeJS.ProcessEnv = { ...process.env, OD_BASE_PROBE_URL_FILE: urlFile };

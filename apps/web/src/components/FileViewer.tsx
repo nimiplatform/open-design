@@ -7786,7 +7786,7 @@ function HtmlViewer({
   );
   const [scopedSrcDocPreviewBase, setScopedSrcDocPreviewBase] = useState<{
     identity: string;
-    scope: ProjectPreviewBaseScope;
+    scope: ProjectPreviewBaseScope | null;
   } | null>(null);
   const activeSrcDocPreviewBaseRef = useRef<{
     identity: string;
@@ -10798,7 +10798,11 @@ function HtmlViewer({
     let cancelled = false;
     const identity = srcDocPreviewBaseIdentity;
     void fetchProjectPreviewBaseHref(projectId, file.name).then((scope) => {
-      if (cancelled || !scope) return;
+      if (cancelled) return;
+      if (!scope) {
+        setScopedSrcDocPreviewBase({ identity, scope: null });
+        return;
+      }
       const next = { identity, scope };
       activeSrcDocPreviewBaseRef.current = next;
       setScopedSrcDocPreviewBase(next);
@@ -10813,6 +10817,7 @@ function HtmlViewer({
     file.name,
     projectId,
     projectResourceReadBlocked,
+    reloadKey,
     srcDocPreviewBaseIdentity,
     useUrlLoadPreview,
     workspaceActive,
@@ -10875,7 +10880,7 @@ function HtmlViewer({
   useEffect(() => {
     let renewableScope: ProjectPreviewBaseScope | null = null;
     if (useUrlLoadPreview) {
-      renewableScope = effectiveUrlLoadedPreviewBase;
+      renewableScope = effectiveUrlLoadedPreviewBase ?? effectiveScopedSrcDocPreviewBase;
     } else if (authoredSrcDocBase === false) {
       renewableScope = effectiveScopedSrcDocPreviewBase;
     }
@@ -10920,12 +10925,11 @@ function HtmlViewer({
         schedule(scope, true);
         return;
       }
-      if (useUrlLoadPreview) {
-        urlLoadedPreviewBaseRef.current = { identity, scope: replacement };
-      } else {
-        activeSrcDocPreviewBaseRef.current = { identity, scope: replacement };
-        setAuxiliarySrcDocPreviewBase({ identity, href: replacement.href });
-      }
+      // The live frame adopts the new base without navigating. Keep it for
+      // the next file revision or explicit reload as well.
+      activeSrcDocPreviewBaseRef.current = { identity: srcDocPreviewBaseIdentity, scope: replacement };
+      if (useUrlLoadPreview) urlLoadedPreviewBaseRef.current = { identity, scope: replacement };
+      setAuxiliarySrcDocPreviewBase({ identity: srcDocPreviewBaseIdentity, href: replacement.href });
       postPreviewBaseUpdate(replacement.href);
       schedule(replacement);
     };
@@ -10952,13 +10956,15 @@ function HtmlViewer({
     urlPreviewBaseIdentity,
     workspaceActive,
   ]);
-  const basePreviewSrcUrl = useMemo(
-    () => effectiveScopedSrcDocPreviewBase ? appendResourceQuery(
-      new URL(encodeURIComponent(file.name.split('/').pop()!), effectiveScopedSrcDocPreviewBase.href).href,
+  const basePreviewSrcUrl = useMemo(() => {
+    if (!effectiveScopedSrcDocPreviewBase) return 'about:blank';
+    const active = activeSrcDocPreviewBaseRef.current;
+    const base = active?.identity === srcDocPreviewBaseIdentity ? active.scope : effectiveScopedSrcDocPreviewBase;
+    return appendResourceQuery(
+      new URL(encodeURIComponent(file.name.split('/').pop()!), base.href).href,
       `v=${Math.round(file.mtime)}&r=${reloadKey}&${previewBridgeQuery}`,
-    ) : 'about:blank',
-    [effectiveScopedSrcDocPreviewBase, file.name, file.mtime, previewBridgeQuery, reloadKey],
-  );
+    );
+  }, [effectiveScopedSrcDocPreviewBase, srcDocPreviewBaseIdentity, file.name, file.mtime, previewBridgeQuery, reloadKey]);
   const [previewSrcUrl, setPreviewSrcUrl] = useState(basePreviewSrcUrl);
   // Hold the iframe URL still (it carries file.mtime) while the user is mid
   // annotation/edit, mirroring the source freeze above. Otherwise a
@@ -18355,6 +18361,13 @@ function HtmlViewer({
                       ) : null}
                     </div>
                   </PreviewDrawOverlay>
+                  {useUrlLoadPreview && !projectResourceReadBlocked && !usePoweredPreview
+                    && scopedSrcDocPreviewBase?.identity === srcDocPreviewBaseIdentity
+                    && scopedSrcDocPreviewBase.scope === null ? (
+                    <div className="preview-asset-warning" role="alert">
+                      {t('fileViewer.previewUnavailable')}
+                    </div>
+                  ) : null}
                   {previewAssetWarning ? (
                     <div className="preview-asset-warning" role="alert" data-testid="preview-asset-warning">
                       <strong>{t('fileViewer.previewAssetBlockedTitle')}</strong>

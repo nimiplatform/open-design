@@ -581,15 +581,17 @@ function ArtifactCard({
   const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
   const src = projectFileUrl(projectId, item.name, workspaceContext);
   const coverUrl = item.coverUrl ? workspaceResourceUrl(item.coverUrl, workspaceContext) : undefined;
+  const showSnapshot = !!coverUrl && item.kind !== 'video' && !item.motionPreview && failedCoverUrl !== coverUrl;
+  const needsPreview = item.kind === 'html' && !item.pending && !showSnapshot;
   const [preview, setPreview] = useState<{ source: string; url: string } | null>(null);
   useEffect(() => {
-    if (item.kind !== 'html') return;
+    if (!needsPreview) return;
     let current = true;
     void fetchProjectPreviewBaseHref(projectId, item.name, workspaceContext).then(scope => {
       if (current && scope) setPreview({ source: src, url: new URL(encodeURIComponent(item.name.split('/').pop()!), scope.href).href });
     });
     return () => { current = false; };
-  }, [projectId, item.name, item.kind, src, workspaceContext]);
+  }, [projectId, item.name, needsPreview, src, workspaceContext]);
   const liveUrl = artifactCardLiveUrl(item.kind === 'html' ? (preview?.source === src ? preview.url : 'about:blank') : src, item.revision);
   const [motionSize, setMotionSize] = useState<{ src: string; width: number; height: number }>();
   // Live HTML can have changed since this turn's snapshot. Its announced
@@ -630,7 +632,7 @@ function ArtifactCard({
           <span className="artifact-card-mini is-loading">
             <PixelLiquid />
           </span>
-        ) : coverUrl && item.kind !== 'video' && !item.motionPreview && failedCoverUrl !== coverUrl ? (
+        ) : showSnapshot ? (
           /*
            * **当轮的静态首屏截图**(HTML / 原型 / slide / 文档)。
            *

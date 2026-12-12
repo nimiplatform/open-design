@@ -106,7 +106,7 @@ describe('resolveDaemonPrewarmTargets', () => {
     expect(targets).toEqual([
       { kind: 'file', path: '/res/open-design/bin/node' },
       { kind: 'dir', path: '/res/app/node_modules/@open-design/daemon/dist' },
-      { kind: 'dir', path: '/res/open-design/plugins' },
+      { kind: 'dir', path: join('/res', 'open-design/plugins') },
     ]);
   });
 
@@ -118,7 +118,7 @@ describe('resolveDaemonPrewarmTargets', () => {
     });
     expect(targets).toEqual([
       { kind: 'dir', path: '/res/app/node_modules/@open-design/daemon/dist' },
-      { kind: 'dir', path: '/res/open-design/plugins' },
+      { kind: 'dir', path: join('/res', 'open-design/plugins') },
     ]);
   });
 
@@ -149,8 +149,8 @@ describe('resolveWebPrewarmTargets', () => {
     });
     expect(targets).toEqual([
       { kind: 'dir', path: '/res/app/node_modules/@open-design/web/dist/sidecar' },
-      { kind: 'dir', path: '/res/app/node_modules/@open-design/web/.next/server' },
-      { kind: 'dir', path: '/res/app/node_modules/next/dist/server' },
+      { kind: 'dir', path: join('/res', 'app/node_modules/@open-design/web/.next/server') },
+      { kind: 'dir', path: join('/res', 'app/node_modules/next/dist/server') },
     ]);
   });
 
@@ -171,7 +171,7 @@ describe('resolveWebPrewarmTargets', () => {
     });
     expect(targets).toEqual([
       { kind: 'dir', path: '/res/app/node_modules/@open-design/web/dist/sidecar' },
-      { kind: 'dir', path: '/res/app/node_modules/@open-design/web/.next/server' },
+      { kind: 'dir', path: join('/res', 'app/node_modules/@open-design/web/.next/server') },
     ]);
   });
 
@@ -237,9 +237,10 @@ describe('prewarmPackagedFiles', () => {
   it('skips when the payload is not backed by a FUSE mount', async () => {
     const root = makeTempRoot();
     writeFileSync(join(root, 'node.bin'), 'nn');
-    const report = await prewarmPackagedFiles([{ kind: 'file', path: join(root, 'node.bin') }], {
+    const mount = root.replaceAll('\\', '/');
+    const report = await prewarmPackagedFiles([{ kind: 'file', path: mount + '/node.bin' }], {
       platform: 'linux',
-      mountsContent: MOUNTS_FIXTURE,
+      mountsContent: '/dev/test ' + mount.replaceAll(' ', '\\040') + ' ext4 rw 0 0',
     });
     expect(report.skipped).toBe(true);
     expect(report.reason).toBe('not-fuse');
@@ -247,12 +248,12 @@ describe('prewarmPackagedFiles', () => {
 
   it('prewarms when the payload lives under a FUSE mount', async () => {
     const root = makeTempRoot();
-    const fuseRoot = join(root, '.mount_Open DePl0rQ');
+    const fuseRoot = join(root, '.mount_Open DePl0rQ').replaceAll('\\', '/');
     mkdirSync(fuseRoot, { recursive: true });
     writeFileSync(join(fuseRoot, 'node.bin'), Buffer.alloc(4096, 3));
     const mounts = MOUNTS_FIXTURE.replaceAll('/tmp/.mount_Open\\040DePl0rQ', fuseRoot.replaceAll(' ', '\\040'));
 
-    const report = await prewarmPackagedFiles([{ kind: 'file', path: join(fuseRoot, 'node.bin') }], {
+    const report = await prewarmPackagedFiles([{ kind: 'file', path: fuseRoot + '/node.bin' }], {
       platform: 'linux',
       mountsContent: mounts,
     });

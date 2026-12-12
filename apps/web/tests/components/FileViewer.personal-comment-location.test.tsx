@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { previewResponse } from '../helpers/project-preview';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
@@ -28,8 +29,12 @@ const tree = (currentFile = file, content = html, comments = [comment], enabled 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 async function setup(transport: 'url' | 'srcdoc' = 'url', enabled = false, comments = [comment]) {
   if (transport === 'srcdoc') window.history.replaceState(null, '', '/?forceInline=1');
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => previewResponse(input) ?? Response.json({})));
   const view = render(tree(file, html, comments, enabled));
+  await waitFor(() => {
+    const attribute = transport === 'url' ? 'src' : 'srcdoc';
+    expect(screen.getByTestId('artifact-preview-frame').getAttribute(attribute)).toContain('/preview/scope-live/');
+  });
   const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
   Object.defineProperty(frame, 'clientHeight', { configurable: true, value: 600 });
   const post = vi.spyOn(frame.contentWindow!, 'postMessage');
@@ -38,7 +43,10 @@ async function setup(transport: 'url' | 'srcdoc' = 'url', enabled = false, comme
   };
   // Model bridge readiness only from the currently committed URL document.
   expect(frame).toHaveAttribute('data-od-render-mode', transport === 'url' ? 'url-load' : 'srcdoc');
-  if (transport === 'url') await dispatch({ type: 'od:url-selection-bridge-ready', href: frame.src });
+  if (transport === 'url') {
+    fireEvent.load(frame);
+    await dispatch({ type: 'od:url-selection-bridge-ready', href: frame.src });
+  }
   fireEvent.click(screen.getByTestId('comment-panel-toggle'));
   expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
   const target = { ...comment, position: { x: 57, y: 1801, width: 193, height: 29 } };
@@ -128,7 +136,7 @@ it('Personal: waits for the active frame target report and marker selection also
   expect(screen.queryByTestId('comment-active-pin')).toBeNull();
 });
 it('Personal: preserves legacy row selection without adding a live-locate request', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => previewResponse(input) ?? Response.json({})));
   const legacy = { ...comment, elementId: 'legacy', selector: 'p' };
   render(tree(file, html, [legacy]));
   fireEvent.click(screen.getByTestId('comment-panel-toggle'));

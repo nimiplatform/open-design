@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as launcherProto from "@open-design/launcher-proto";
 import * as release from "@open-design/release";
 import type { SidecarStamp } from "@open-design/sidecar";
@@ -25,6 +25,7 @@ function compile(name: string, entry = false): string {
 }
 const entryCode = compile("index", true);
 const helperCode = compile("launcher-after-quit");
+const protocolCode = compile("protocol");
 const managedHeadlessCode = compile("managed-headless");
 function evaluate(code: string, modules: Record<string, unknown>, globals: Record<string, unknown> = {}) {
   const exports: Record<string, unknown> = {};
@@ -61,6 +62,7 @@ async function scenario(platform: "darwin" | "win32", channel: "stable" | "prere
   const version = channel === "stable" ? "0.22.2" : "0.22.2-prerelease.1";
   const paths = { logsRoot: join(root, "logs"), dataRoot: join(root, "data"), runtimeRoot: join(root, "runtime") };
   const selected = new Error("selection boundary");
+  const registerSchemesAsPrivileged = vi.fn();
   const modules: Record<string, unknown> = {
     "@open-design/launcher-proto": launcherProto,
     "@open-design/release": release,
@@ -89,7 +91,7 @@ async function scenario(platform: "darwin" | "win32", channel: "stable" | "prere
       stopSidecar: async () => { quit(); return { remainingPids: [] }; },
       bootstrapSidecarProcess: async () => { trace.push(`bootstrap:${alive}`); return false; },
     },
-    "electron": { app: { commandLine: { appendSwitch() {} }, exit: (code: number) => trace.push(`exit:${code}`) } },
+    "electron": { protocol: { registerSchemesAsPrivileged }, app: { commandLine: { appendSwitch() {} }, exit: (code: number) => trace.push(`exit:${code}`) } },
     "@open-design/desktop/main": { async recordIncomingUpdateLifecycle() {}, applyOsLocaleSwitch() {}, applyLoopbackConnectionLimitSwitch() {} },
     "./config.js": { readPackagedConfig: async () => ({ namespace, appVersion: version }) },
     "./headless-runtime.js": { parsePackagedHeadlessRequest: () => ({ headless: false }), runPackagedMcpActionAgainstExistingDaemon: async () => false },
@@ -102,6 +104,7 @@ async function scenario(platform: "darwin" | "win32", channel: "stable" | "prere
       trace.push("select"); throw selected;
     } },
   };
+  modules["./protocol.js"] = evaluate(protocolCode, modules);
   modules["./launcher-after-quit.js"] = evaluate(helperCode, modules);
   const argv = ["electron", "index.js", ...(kind === "duplicate" ? [] : [
     ...launcherProto.buildLauncherAfterQuitArgs({ targetPid: 4242, timeoutMs: 1000 }),
@@ -111,6 +114,9 @@ async function scenario(platform: "darwin" | "win32", channel: "stable" | "prere
   modules["./managed-headless.js"] = evaluate(managedHeadlessCode, modules, { process: entryProcess });
   try {
     const entry = evaluate(entryCode, modules, { process: entryProcess }) as { main: () => Promise<void> };
+    expect(registerSchemesAsPrivileged).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ scheme: "od", privileges: expect.objectContaining({ secure: true, standard: true }) }),
+    ]);
     const running = entry.main().catch(error => { if (error !== selected) throw error; });
     // Hold the old instance until the wait is armed or the new entry exits.
     // This exposes the bad ordering without a scheduler-dependent sleep.

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { previewResponse } from '../helpers/project-preview';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { buildWorkspacePermissions, buildWorkspaceSeatSummary, type WorkspaceCollabContext } from '@open-design/contracts';
@@ -23,6 +24,8 @@ function setup(options: { readonly?: boolean; streaming?: boolean; fail?: boolea
   let serverSource = (options.bom ? '\uFEFF' : '') + source;
   const preparedSource = serverSource.replace('<h2>', '<h2 data-od-comment-id="12345678-1234-4234-8234-123456789abc">');
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const preview = previewResponse(input);
+    if (preview) return preview;
     const url = String(input);
     if (init?.method === 'POST' && !url.endsWith('/share-plan')) writes(url, init);
     if (url.includes('comment-identities/prepare')) {

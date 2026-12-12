@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { previewResponse } from '../helpers/project-preview';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
@@ -38,6 +39,8 @@ function setup(options: { history?: PreviewComment[]; currentPrepared?: boolean;
   const saveComment = vi.fn();
   const sendComments = vi.fn().mockResolvedValue({ status: 'rejected', commentIds: [] });
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const preview = previewResponse(input);
+    if (preview) return preview;
     const url = String(input);
     const path = new URL(url, 'http://localhost').pathname;
     if (path.endsWith('/share-plan')) throw new Error('Client preflight must not run');
@@ -62,7 +65,11 @@ function setup(options: { history?: PreviewComment[]; currentPrepared?: boolean;
   return { writes, saveComment, sendComments, fetcher, saveB, refreshFiles: () => { filesRefreshKey++; saveB(); } };
 }
 async function acknowledge() {
-  const frame = await screen.findByTestId('artifact-preview-frame') as HTMLIFrameElement;
+  const frame = await waitFor(() => {
+    const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    expect(active.src).toContain('/preview/scope-live/');
+    return active;
+  });
   await act(async () => {
     window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow,
       data: { type: 'od:url-selection-bridge-ready', href: frame.src } }));
@@ -269,7 +276,8 @@ it('retains the comment draft across an active URL-frame reload with unchanged c
   await act(async () => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow,
     data: { type: 'od:pod-stroke', points: [{ x: 10, y: 10 }, { x: 40, y: 40 }] } })));
   fireEvent.load(frame);
-  await acknowledge();
+  // The draft moves into the editable document when the URL frame reloads.
+  await acknowledgeSrcDoc();
   expect(screen.getByTestId('probe-draft')).toHaveValue('Draft survives reload');
 });
 

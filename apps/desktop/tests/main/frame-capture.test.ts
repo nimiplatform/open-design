@@ -348,6 +348,7 @@ app.whenReady().then(async () => {
     const electronPath = join(desktopRoot, 'node_modules', 'electron', 'dist', electronRelativePath);
     const electronArgs = [
       probeDir,
+      `--user-data-dir=${join(probeDir, 'profile')}`,
       '--no-sandbox',
       '--enable-webgl',
       '--ignore-gpu-blocklist',

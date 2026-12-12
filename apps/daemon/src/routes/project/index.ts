@@ -6001,7 +6001,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const { projectPreviewScopes } = ctx;
   const projectPreviewIframeSandbox = 'allow-scripts allow-forms';
   const HTML_POWERED_PREVIEW_HINT_SCAN_MAX_BYTES = 128 * 1024 * 1024;
-  const projectPreviewCsp = [
+  const projectPreviewCsp = (generatedBase = false) => [
     `sandbox ${projectPreviewIframeSandbox}`,
     "default-src 'self' data: blob:",
     "img-src 'self' data: blob:",
@@ -6011,7 +6011,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
     "connect-src 'none'",
     "form-action 'none'",
-    "base-uri 'none'",
+    generatedBase ? "base-uri 'self'" : "base-uri 'none'",
     "object-src 'none'",
   ].join('; ');
   const previewScopeRe = /^[A-Za-z0-9_-]{8,128}$/u;
@@ -6019,7 +6019,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   function setProjectPreviewHeaders(res: Response) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', projectPreviewCsp);
+    res.setHeader('Content-Security-Policy', projectPreviewCsp());
   }
 
   // "Powered preview" headers — the opposite trade-off from setProjectPreviewHeaders.
@@ -6931,7 +6931,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       const body = {
         url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
         file: meta.name,
-        csp: projectPreviewCsp,
+        csp: projectPreviewCsp(),
         iframeSandbox: projectPreviewIframeSandbox,
         opaqueOrigin: true,
         expiresAt,
@@ -7066,11 +7066,11 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   });
 
   app.get(/^\/api\/projects\/([^/]+)\/preview\/([^/]+)\/(.+)$/u, async (req, res) => {
+    const params = req.params as unknown as { 0?: string; 1?: string; 2?: string };
+    const relPath = String(params[2] ?? '');
     try {
-      const params = req.params as unknown as { 0?: string; 1?: string; 2?: string };
       const projectId = String(params[0] ?? '');
       const scope = String(params[1] ?? '');
-      const relPath = String(params[2] ?? '');
       if (!previewScopeRe.test(scope)) {
         sendApiError(res, 400, 'BAD_REQUEST', 'invalid preview scope');
         return;
@@ -7111,14 +7111,25 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         relPath,
         project.metadata,
         () => setProjectPreviewHeaders(res),
-        async (file) => maybeResolveVitePreviewHtml({
-          file,
-          projectId: project.id,
-          relPath,
-          metadata: project.metadata,
-          projectsRoot: PROJECTS_DIR,
-          readProjectFile,
-        }),
+        async (file) => {
+          const source = await maybeResolveVitePreviewHtml({
+            file,
+            projectId: project.id,
+            relPath,
+            metadata: project.metadata,
+            projectsRoot: PROJECTS_DIR,
+            readProjectFile,
+          });
+          const html = applyUrlPreviewBridgesToHtml(source, file.mime, req.query.odPreviewBridge, req.query.odMotionPreview);
+          if (typeof html !== 'string' || html === source || req.query.odPreviewBridge === undefined) return html;
+          // Keep the URL's existing grant. Only the viewer's generated base
+          // needs to move when the host replaces an expired scope.
+          const expiresAt = projectPreviewScopes.documentExpiresAt(project.id, scope);
+          if (expiresAt === undefined) return html;
+          const document = injectProjectPreviewBase(html, project.id, relPath, scope, expiresAt);
+          if (document !== html) res.setHeader('Content-Security-Policy', projectPreviewCsp(true));
+          return document;
+        },
       );
     } catch (err: any) {
       const status = err && err.code === 'ENOENT' ? 404 : 400;
@@ -7126,7 +7137,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         res,
         status,
         status === 404 ? 'FILE_NOT_FOUND' : 'BAD_REQUEST',
-        String(err),
+        status === 404 ? 'ENOENT: file not found: ' + relPath : String(err),
       );
     }
   });

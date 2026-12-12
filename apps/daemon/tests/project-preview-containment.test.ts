@@ -264,6 +264,36 @@ describe('project preview containment routes', () => {
     expect(await assetResponse.text()).toContain('color: black');
   });
 
+  it('attaches the requested viewer controls to the minted document without granting another scope', async () => {
+    const projectId = await createProject();
+    const source = '<!doctype html><html><head><title>Poster</title></head><body>Draft</body></html>';
+    await writeProjectFile(projectId, 'posters/index.html', source);
+    const mint = await fetch(`${baseUrl}/api/projects/${projectId}/preview-url?file=posters/index.html`);
+    const { url, expiresAt } = await mint.json() as { url: string; expiresAt: number };
+    const plain = await fetch(baseUrl + url);
+    expect(plain.headers.get('content-security-policy')).toContain("base-uri 'none'");
+    expect(await plain.text()).toBe(source);
+    const bridged = await fetch(baseUrl + url + '?odPreviewBridge=selection&odPreviewBridge=scroll');
+    expect(bridged.status).toBe(200);
+    const html = await bridged.text();
+    expect(html).toContain('data-od-url-selection-bridge');
+    expect(html).toContain('data-od-url-scroll-bridge');
+    expect(html).not.toContain('data-od-url-snapshot-bridge');
+    expect(html).toContain('data-od-preview-base-bridge');
+    expect(html).toContain(`<base href="${url.slice(0, -'index.html'.length)}" data-od-project-preview-base>`);
+    expect(html).toContain(`"expiresAt":${expiresAt}`);
+    const csp = bridged.headers.get('content-security-policy');
+    expect(csp).toContain("base-uri 'self'");
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain('sandbox allow-scripts allow-forms');
+    expect(csp).not.toContain('allow-same-origin');
+
+    await writeProjectFile(projectId, 'posters/index.html', '<head><base href="https://example.test/"></head>');
+    const authored = await fetch(baseUrl + url + '?odPreviewBridge=scroll');
+    expect(authored.headers.get('content-security-policy')).toContain("base-uri 'none'");
+    expect(await authored.text()).not.toContain('data-od-project-preview-base');
+  });
+
   it('preserves script contents while rewriting workspace-scoped asset URLs', async () => {
     const workspaceId = `workspace-${randomUUID()}`;
     const workspaceMemberId = `member-${randomUUID()}`;
@@ -380,6 +410,7 @@ describe('project preview containment routes', () => {
     const missingBody = await missingAsset.json() as { error?: { message?: string } };
     expect(missingBody.error?.message).toContain('ENOENT');
     expect(missingBody.error?.message).toContain('assets/missing.png');
+    expect(missingBody.error?.message).not.toContain(projectId);
   });
 
   it('derives Workspace authority for headerless project previews and their runtime-created assets', async () => {
@@ -560,6 +591,10 @@ describe('project preview containment routes', () => {
       expect(previewResponse.headers.get('access-control-allow-origin')).toBe('*');
       expect(await previewResponse.text()).toContain('<title>Hosted Preview</title>');
 
+      const controlled = await fetch(tokenBaseUrl + body.url + '?odPreviewBridge=selection', { headers: { Origin: 'null' } });
+      expect(controlled.status).toBe(200);
+      expect(await controlled.text()).toContain('data-od-url-selection-bridge');
+
       const assetResponse = await fetch(
         `${tokenBaseUrl}/api/projects/${projectId}/preview/${scope}/styles/app.css`,
         { headers: { Origin: 'null' } },
@@ -568,7 +603,7 @@ describe('project preview containment routes', () => {
       expect(await assetResponse.text()).toContain('rebeccapurple');
 
       const forgedResponse = await fetch(
-        `${tokenBaseUrl}/api/projects/${projectId}/preview/${randomUUID()}/pages/index.html`,
+        `${tokenBaseUrl}/api/projects/${projectId}/preview/${randomUUID()}/pages/index.html?odPreviewBridge=selection`,
         { headers: { Origin: 'null' } },
       );
       expect(forgedResponse.status).toBe(404);

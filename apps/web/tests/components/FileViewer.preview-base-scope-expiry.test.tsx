@@ -153,13 +153,14 @@ function deckHtml(label: string): string {
  * can tell a re-mint (scope-2) apart from a reused stale base (scope-1).
  */
 function stubFetch(html: () => string) {
-  const state = { mintCount: 0, renewCount: 0, failRenewal: false };
+  const state = { mintCount: 0, renewCount: 0, failRenewal: false, unavailable: false };
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === 'string'
       ? input
       : input instanceof Request ? input.url : String(input);
     if (url.startsWith(PREVIEW_URL_ROUTE)) {
       state.mintCount += 1;
+      if (state.unavailable) return new Response('', { status: 503 });
       return new Response(
         JSON.stringify({
           url: `/api/projects/project-1/preview/scope-000${state.mintCount}/deck.html`,
@@ -196,23 +197,26 @@ function verifySrcDocTransport(frame: HTMLIFrameElement) {
     /data-od-srcdoc-transport-activation>[\s\S]*?var generation = "([^"]+)";/,
   )?.[1];
   expect(generation).toBeTruthy();
-  const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
-  fireEvent.load(frame);
-  const probe = postMessage.mock.calls.find(
-    ([message]) => (message as { type?: unknown }).type === 'od:srcdoc-transport-ready-probe',
-  )?.[0] as { probeId?: string } | undefined;
-  expect(probe?.probeId).toBeTruthy();
-  act(() => {
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:srcdoc-transport-activated',
-        generation,
-        probeId: probe!.probeId,
-        bodyComplete: true,
-      },
-    }));
+  // An iframe can emit another load event while fake time advances. The
+  // running document responds to every probe for its own generation.
+  const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((data) => {
+    if (data?.type !== 'od:srcdoc-transport-ready-probe' || data.generation !== generation) return;
+    queueMicrotask(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          type: 'od:srcdoc-transport-activated',
+          generation,
+          probeId: data.probeId,
+          bodyComplete: true,
+        },
+      }));
+    });
   });
+  fireEvent.load(frame);
+  expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'od:srcdoc-transport-ready-probe', generation, probeId: expect.any(String),
+  }), '*');
   postMessage.mockClear();
   return postMessage;
 }
@@ -249,6 +253,22 @@ describe('FileViewer srcDoc preview base expiry', () => {
     ))).toBe(false);
   });
 
+  it('recovers a failed initial preview through Reload without using a raw frame URL', async () => {
+    const body = '<html><body><main>Preview</main></body></html>';
+    const state = stubFetch(() => body);
+    state.unavailable = true;
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlFile()} liveHtml={body} />);
+    await screen.findByText(/Preview unavailable/i);
+    expect(screen.getByTestId('artifact-preview-frame').getAttribute('src')).toBe('about:blank');
+    state.unavailable = false;
+    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-preview-frame').getAttribute('src')).toContain('/preview/scope-0002/deck.html');
+    });
+    expect(screen.queryByText(/Preview unavailable/i)).toBeNull();
+    expect(state.mintCount).toBe(2);
+  });
+
   it('renews the daemon-injected URL-load scope without navigating the iframe', async () => {
     const fetchState = stubFetch(() => '<html><body><main>URL loaded</main></body></html>');
 
@@ -264,6 +284,7 @@ describe('FileViewer srcDoc preview base expiry', () => {
     const frame = await waitFor(() => {
       const current = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       expect(current.getAttribute('data-od-render-mode')).toBe('url-load');
+      expect(current.getAttribute('src')).toContain('/preview/scope-0001/deck.html');
       return current;
     });
     const initialSrc = frame.getAttribute('src');
@@ -286,7 +307,7 @@ describe('FileViewer srcDoc preview base expiry', () => {
     });
 
     expect(fetchState.renewCount).toBe(1);
-    expect(fetchState.mintCount).toBe(0);
+    expect(fetchState.mintCount).toBe(1);
     expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
     expect(frame.getAttribute('src')).toBe(initialSrc);
   });
@@ -306,6 +327,7 @@ describe('FileViewer srcDoc preview base expiry', () => {
     const frame = await waitFor(() => {
       const current = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       expect(current.getAttribute('data-od-render-mode')).toBe('url-load');
+      expect(current.getAttribute('src')).toContain('/preview/scope-0001/deck.html');
       return current;
     });
     const initialSrc = frame.getAttribute('src');
@@ -330,14 +352,19 @@ describe('FileViewer srcDoc preview base expiry', () => {
     });
 
     expect(fetchState.renewCount).toBe(1);
-    expect(fetchState.mintCount).toBe(1);
+    expect(fetchState.mintCount).toBe(2);
     expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
     expect(frame.getAttribute('src')).toBe(initialSrc);
     expect(postMessage.mock.calls.some(([message]) => {
       const data = message as { type?: unknown; href?: unknown };
       return data.type === 'od:preview-base-update'
-        && data.href === 'http://localhost:3000/api/projects/project-1/preview/scope-0001/';
+        && data.href === 'http://localhost:3000/api/projects/project-1/preview/scope-0002/';
     })).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-preview-frame').getAttribute('src')).toContain('/preview/scope-0002/deck.html');
+    });
+    expect(fetchState.mintCount).toBe(2);
   });
 
   it('replaces a lost daemon scope in place and uses it on the next natural rebuild', async () => {
