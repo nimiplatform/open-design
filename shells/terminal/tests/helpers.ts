@@ -95,8 +95,9 @@ function startToolsServeReleaseStorage(root: string): string {
   const stderrFile = join(root, "tools-serve.stderr");
   const stdout = openSync(stdoutFile, "w");
   const stderr = openSync(stderrFile, "w");
-  const server = spawn("pnpm", ["--silent", "--filter", "@open-design/tools-serve", "dev", "start", "release-storage", "--json", "--port", "0"], {
-    cwd: repoRoot,
+  // Keep the actual server as the child so cleanup also stops it on Windows.
+  const server = spawn(process.execPath, ["--import", "tsx", "./src/index.ts", "start", "release-storage", "--json", "--port", "0"], {
+    cwd: join(repoRoot, "tools", "serve"),
     stdio: ["ignore", stdout, stderr],
   });
   closeSync(stdout);
@@ -243,11 +244,13 @@ export function verifyExactLifecycle(root: string, store: string, terminal: Term
   });
   expect(reattached.result.sidecar.hostPid).not.toBe(first.result.sidecar.hostPid);
   expect(terminal(root, store, "somechan", "shared", "release", { attachmentId: "terminal-a", attachmentCapability: reattached.result.attachmentCapability }).result.references).toBe(0);
-  expect(terminal(root, store, "somechan", "updater-scenario", "start", { attachmentId: "terminal-active" }).result).toMatchObject({ state: "running" });
   expect(terminal(root, store, "somechan", "updater-scenario", "shell-update-check").result).toMatchObject({ outcome: "accepted", snapshot: { state: "available" } });
   const downloadedShell = terminal(root, store, "somechan", "updater-scenario", "shell-update-download").result;
   expect(downloadedShell).toMatchObject({ snapshot: { state: "ready", handoff: { shell: { type: "terminal", version: "0.0.0", buildHash: "0".repeat(64) } } } });
   expect(downloadedShell.snapshot.handoff.shell).not.toMatchObject({ version: "0.1.0" });
+  // Attach just before requesting installation. On Windows a cold check
+  // and download can take longer than an idle attachment's lease.
+  expect(terminal(root, store, "somechan", "updater-scenario", "start", { attachmentId: "terminal-active" }).result).toMatchObject({ state: "running" });
   expect(terminal(root, store, "somechan", "updater-scenario", "shell-update-install").result).toMatchObject({ outcome: "blocked", snapshot: { blockedBy: [{ attachmentId: "terminal-active" }] } });
   expect(terminal(root, store, "somechan", "updater-scenario", "shell-update-later").result).toMatchObject({ snapshot: { state: "ready" } });
   expect(terminal(root, store, "somechan", "updater-scenario", "shell-update-force").result).toMatchObject({ outcome: "accepted", snapshot: { state: "handed-off" } });

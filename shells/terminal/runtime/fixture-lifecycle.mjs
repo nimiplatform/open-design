@@ -61,9 +61,16 @@ export class FileFixtureLifecyclePort {
     await mkdir(dirname(lock), { recursive: true });
     let handle;
     const owner = canonical({ owner: randomUUID(), pid: process.pid, acquiredAt: iso() });
-    for (let attempt = 0; attempt < 200; attempt += 1) {
+    const attempts = 200;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       try { handle = await open(lock, "wx"); break; }
       catch (error) {
+        // Windows can report EPERM while the previous owner unlinks the file.
+        // Keep the existing contention deadline and surface persistent denial.
+        if (process.platform === "win32" && error?.code === "EPERM" && attempt + 1 < attempts) {
+          await sleep(10);
+          continue;
+        }
         if (error?.code !== "EEXIST") throw error;
         const metadata = await stat(lock).catch(() => null);
         if (metadata != null && Date.now() - metadata.mtimeMs > 30_000) { await unlink(lock).catch(() => undefined); continue; }

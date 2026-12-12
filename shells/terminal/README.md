@@ -162,7 +162,7 @@ The focused Vitest suites are not wired into the repository's
 main CI:
 
 ```sh
-OD_TERMINAL_NODE_ARCHIVE=/path/to/node-v24.18.0-darwin-arm64.tar.gz \
+OD_TERMINAL_NODE_ARCHIVE=/path/to/node-v24.24.0-darwin-arm64.tar.gz \
   pnpm --filter @open-design/terminal test
 ```
 

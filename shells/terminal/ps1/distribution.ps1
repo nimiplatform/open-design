@@ -59,7 +59,7 @@ try {
   [IO.File]::WriteAllText($contractIndexPath, (([ordered]@{ files = $contractFiles; schemaVersion = 1 } | ConvertTo-Json -Compress -Depth 5) + "`n"), [Text.UTF8Encoding]::new($false))
   $lock = @{}
   foreach ($line in [IO.File]::ReadAllLines((Join-Path $root "carrier.lock"))) {
-    $parts = $line.Split(@('='), 2)
+    $parts = $line -split '=', 2
     if ($parts.Count -eq 2) { $lock[$parts[0]] = $parts[1] }
   }
   $sceneManifest = Get-Content -LiteralPath (Join-Path $root "scene.json") -Raw | ConvertFrom-Json
