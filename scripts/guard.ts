@@ -335,6 +335,7 @@ type DependencySpecViolation = {
 
 type DependencySpecStats = {
   exact: number;
+  nimiRange: number;
   externalHostPeer: number;
   manifests: number;
   total: number;
@@ -420,16 +421,25 @@ function getPackageJsonField(packageJson: Record<string, unknown>, fieldPath: st
   return current;
 }
 
+// App Tools uses public release-candidate ranges. The committed pnpm lockfile
+// pins their resolutions, and every consumer must use the same declaration.
+export function isRootNimiDependency(name: string, spec: string, rootManifest: Record<string, unknown>): boolean {
+  const declared = getPackageJsonField(rootManifest, "dependencies." + name)
+    ?? getPackageJsonField(rootManifest, "devDependencies." + name);
+  return spec === declared && (exactVersionPattern.test(spec) || /^\^\d+\.\d+\.\d+-rc\.\d+$/.test(spec));
+}
+
 function checkDependencySpecRecord(
   record: Record<string, unknown>,
   filePath: string,
   fieldPath: string,
   violations: DependencySpecViolation[],
   stats: DependencySpecStats,
+  rootManifest: Record<string, unknown>,
 ): void {
   for (const [name, spec] of Object.entries(record).sort(([left], [right]) => left.localeCompare(right))) {
     if (isRecord(spec)) {
-      checkDependencySpecRecord(spec, filePath, `${fieldPath}.${name}`, violations, stats);
+      checkDependencySpecRecord(spec, filePath, `${fieldPath}.${name}`, violations, stats, rootManifest);
       continue;
     }
 
@@ -442,6 +452,17 @@ function checkDependencySpecRecord(
         spec,
         reason: "dependency specs must be strings",
       });
+      continue;
+    }
+
+    if (name.startsWith("@nimiplatform/")) {
+      if (!isRootNimiDependency(name, spec, rootManifest)) {
+        violations.push({ filePath, fieldPath, name, spec, reason: "use the same public Nimi version as the root manifest" });
+      } else if (spec.startsWith("^")) {
+        stats.nimiRange += 1;
+      } else {
+        stats.exact += 1;
+      }
       continue;
     }
 
@@ -472,9 +493,11 @@ function checkDependencySpecRecord(
 
 async function checkPackageDependencySpecs(): Promise<boolean> {
   const manifestPaths = await collectSourcePackageManifestPaths();
+  const rootManifest = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8")) as Record<string, unknown>;
   const violations: DependencySpecViolation[] = [];
   const stats: DependencySpecStats = {
     exact: 0,
+    nimiRange: 0,
     externalHostPeer: 0,
     manifests: manifestPaths.length,
     total: 0,
@@ -498,7 +521,7 @@ async function checkPackageDependencySpecs(): Promise<boolean> {
         continue;
       }
 
-      checkDependencySpecRecord(value, manifestPath, section, violations, stats);
+      checkDependencySpecRecord(value, manifestPath, section, violations, stats, rootManifest);
     }
 
     for (const overridePath of packageManagerOverridePaths) {
@@ -515,7 +538,7 @@ async function checkPackageDependencySpecs(): Promise<boolean> {
         continue;
       }
 
-      checkDependencySpecRecord(value, manifestPath, overridePath, violations, stats);
+      checkDependencySpecRecord(value, manifestPath, overridePath, violations, stats, rootManifest);
     }
   }
 
@@ -530,7 +553,7 @@ async function checkPackageDependencySpecs(): Promise<boolean> {
   }
 
   console.log(
-    `Package dependency spec check passed: ${stats.manifests} package.json files, ${stats.exact} exact specs, ${stats.workspace} workspace:* specs, ${stats.externalHostPeer} external-host peer ranges.`,
+    `Package dependency spec check passed: ${stats.manifests} package.json files, ${stats.exact} exact specs, ${stats.nimiRange} root Nimi ranges, ${stats.workspace} workspace:* specs, ${stats.externalHostPeer} external-host peer ranges.`,
   );
   return true;
 }

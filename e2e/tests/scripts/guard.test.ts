@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { checkRootPackageManagerLockfiles, isScriptTestFile } from "../../../scripts/guard.ts";
+import { checkRootPackageManagerLockfiles, isRootNimiDependency, isScriptTestFile } from "../../../scripts/guard.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -45,5 +45,20 @@ describe("root package-manager lockfile boundary", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await expect(checkRootPackageManagerLockfiles(repository)).resolves.toBe(false);
+  });
+});
+
+describe("Nimi dependency declarations", () => {
+  const name = "@nimiplatform/sdk";
+  const manifest = { dependencies: { [name]: "^0.25.0-rc.1" } };
+
+  test("consumers use the root release range", () => {
+    expect(isRootNimiDependency(name, "^0.25.0-rc.1", manifest)).toBe(true);
+    expect(isRootNimiDependency(name, "^0.24.0-rc.1", manifest)).toBe(false);
+    expect(isRootNimiDependency(name, "0.25.0-rc.1", manifest)).toBe(false);
+  });
+
+  test.each(["latest", "workspace:*", "file:../sdk", "^0.25.0"])("rejects a non-release spec %s even at the root", (spec) => {
+    expect(isRootNimiDependency(name, spec, { dependencies: { [name]: spec } })).toBe(false);
   });
 });
