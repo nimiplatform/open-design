@@ -49,7 +49,7 @@ const DESKTOP_LOG_ECHO_ENV = "OD_DESKTOP_LOG_ECHO";
 const PRODUCTION_INSTALL_PNPM_BIN_ENV = "OD_TOOLS_PACK_PNPM_BIN";
 const CONTAINER_PNPM_PATH = "/tmp/pnpm";
 const CONTAINER_PNPM_HOME = "/tmp/pnpm-home";
-const CONTAINER_NODE_VERSION = "24.14.1";
+const CONTAINER_NODE_VERSION = "24.24.0";
 const CONTAINER_TOOLS_PACK_CLI_PATH = "tools/pack/bin/tools-pack.mjs";
 
 export const INTERNAL_PACKAGES = [
@@ -162,9 +162,9 @@ export function buildDockerArgs(
   //
   // The pinned version matches the `packageManager` field in the root
   // package.json so reproducibility is preserved.
-  const PNPM_VERSION = "10.33.2";
-  const pnpmLinuxStaticX64Sha256 = "a47be715939bafa420fbdc5e34f7f9d8292c032402162c89ccb611e944e526d6";
-  const pnpmLinuxStaticArm64Sha256 = "4d402d0ef12cdc4d81ca339904e68638d841f4e27c73e460534d06e6b56048a9";
+  const PNPM_VERSION = "10.34.9";
+  const pnpmLinuxStaticX64Sha256 = "ead812f772f08c1abecc5ffca99277af2927dc2e96aecb1cdb22b88f323dc683";
+  const pnpmLinuxStaticArm64Sha256 = "bcc10588127a2c86423f75c4b9d12eb06581df53c45b8eed0b9032d4ca3d115e";
   const pnpmReleaseUrl = `https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}`;
   const setupPnpm =
     `command -v curl >/dev/null || { echo "curl not found in container image" >&2; exit 127; } && ` +

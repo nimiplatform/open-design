@@ -111,6 +111,19 @@ describe("GitHub Actions cache workflows", () => {
     }
   });
 
+  it("[P1] uses the workspace package manager and one Node version for platform jobs", async () => {
+    const setup = parse(await readFile(setupWorkspaceAction, "utf8"));
+    const manifest = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
+    expect("pnpm@" + setup.inputs["pnpm-version"].default).toBe(manifest.packageManager);
+
+    const ci = parse(await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
+    for (const job of ["platform_build", "platform_tests", "platform_restore"]) {
+      const steps: Array<{ uses?: string; with?: Record<string, string> }> = ci.jobs[job].steps;
+      const node = steps.find(step => step.uses?.startsWith("actions/setup-node@"));
+      expect(node?.with?.["node-version"]).toBe(setup.inputs["node-version"].default);
+    }
+  });
+
   it("[P1] keeps pnpm cache writes on explicit trusted main seed jobs", async () => {
     const action = await readFile(setupWorkspaceAction, "utf8");
 
