@@ -59,7 +59,7 @@
     "@tailwindcss/vite": "4.3.5",
     "tailwindcss": "4.3.5",
     "esbuild": "0.28.2",
-    "@nimiplatform/app-tools": "^0.16.0-rc.43",
+    "@nimiplatform/app-tools": "^0.17.0-rc.1",
     "@nimiplatform/nimi-coding": "0.7.1",
     "@electron/packager": "20.3.0",
     "pngjs": "7.0.0"
@@ -71,9 +71,9 @@
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "@nimiplatform/app-shell": "^0.25.0-rc.1",
-    "@nimiplatform/sdk": "^0.25.0-rc.1",
-    "@nimiplatform/kit": "^0.25.0-rc.2",
+    "@nimiplatform/app-shell": "^0.26.0-rc.1",
+    "@nimiplatform/sdk": "^0.26.0-rc.1",
+    "@nimiplatform/kit": "^0.26.0-rc.1",
     "@open-design/desktop": "workspace:*"
   },
   "main": "dist-electron/main.js",
