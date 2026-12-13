@@ -27,22 +27,27 @@ ai_slots:
     capability_contract: image.generate
     label: Image Model
     description: Generate illustrations and visual assets inside a project.
+    required: false
   - slot_id: video
     capability_contract: video.generate
     label: Video Model
     description: Generate short motion clips from prompts or reference frames.
+    required: false
   - slot_id: speech
     capability_contract: audio.synthesize
     label: Speech Model
     description: Generate spoken narration with preset voices.
+    required: false
   - slot_id: sfx
     capability_contract: audio.sound_effect.generate
     label: Sound Effects Model
     description: Generate sound effects for prototypes and presentations.
+    required: false
   - slot_id: music
     capability_contract: music.generate
     label: Music Model
     description: Compose background tracks for project media.
+    required: false
 remote_access:
   mode: pc-app-tunnel
   routes:

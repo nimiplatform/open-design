@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OpenDesignCompanion } from '../../nimi/companion';
 
 const shell = Object.assign(new EventTarget(), {
+  openCenter: vi.fn(),
   snapshot: {
     identity: { status: 'signed-in' }, runtime: { status: 'connected' },
     webView: { viewKey: 'first' }, pendingRevocation: false,
@@ -18,6 +19,7 @@ let reading: AbortSignal | undefined;
 let projects: { id: string; name: string }[];
 beforeEach(() => {
   reading = undefined;
+  shell.openCenter.mockReset();
   projects = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
   shell.snapshot.webView.viewKey = 'first';
   shell.snapshot.runtime.status = 'connected';
@@ -33,6 +35,21 @@ beforeEach(() => {
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('opens the model list for an unscoped configuration error without resending a brief', async () => {
+  render(<OpenDesignCompanion />);
+  const brief = await screen.findByLabelText('Design brief') as HTMLTextAreaElement;
+  await screen.findByText('brief.html');
+  fireEvent.change(brief, { target: { value: 'A personal project' } });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: 'AI_CONFIG_INVALID' }, { status: 400 }));
+  fireEvent.click(screen.getByText('Send to project'));
+  fireEvent.click(await screen.findByText('Open model settings'));
+  expect(shell.openCenter).toHaveBeenCalledWith({ section: 'models' });
+  act(() => { shell.dispatchEvent(new CustomEvent('nimi:slot-change', { detail: { slotId: 'main' } })); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(brief.value).toBe('A personal project');
+  expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/runs')).toHaveLength(1);
+});
 
 it('keeps a brief on reconnect, separates project drafts and discards them on account switch', async () => {
   render(<OpenDesignCompanion />);

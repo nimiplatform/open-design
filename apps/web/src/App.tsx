@@ -5479,7 +5479,9 @@ function AppInner() {
     opts?: { highlight?: SettingsHighlight },
   ) => {
     if (section === 'execution' || section === 'media') {
-      getNimiShell()?.openModelDrawer(section === 'media' ? 'image' : 'main');
+      getNimiShell()?.openCenter(
+        section === 'execution' ? { section: 'models', slotId: 'main' } : { section: 'models' },
+      );
       return;
     }
     if (section === 'composio' || section === 'mcpClient' || section === 'integrations') {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dialog, DialogDescription, DialogFooter, DialogTitle } from '@open-design/components';
 import { createTabToTracking } from '@open-design/contracts/analytics';
@@ -2688,6 +2688,7 @@ function MediaProjectOptions(props:
       velaOptions?.aspectResolutions?.[props.imageAspect] ?? velaOptions?.resolutions;
     return (
       <div className="newproj-media-options">
+        {createElement('nimi-model-pill', { 'slot-id': 'image' })}
         <AspectCards
           label={t('newproj.aspectLabel')}
           aspects={velaOptions?.aspects}
@@ -2724,11 +2725,12 @@ function MediaProjectOptions(props:
     return (
       <div className="newproj-media-options">
         <OptionCards
-          label={t('newproj.modelLabel')}
+          label={t('inlineSwitcher.modeLabel')}
           options={supportedModels('video', VIDEO_MODELS).map(({ id, label }) => ({ value: id, title: label }))}
           value={props.videoModel}
           onChange={props.onVideoModel}
         />
+        {props.videoModel === DEFAULT_VIDEO_MODEL && createElement('nimi-model-pill', { 'slot-id': 'video' })}
         <AspectCards
           label={t('newproj.aspectLabel')}
           value={props.videoAspect}
@@ -2761,6 +2763,7 @@ function MediaProjectOptions(props:
         value={props.audioKind}
         onChange={props.onAudioKind}
       />
+      {createElement('nimi-model-pill', { 'slot-id': props.audioKind })}
       <label className="newproj-label">
         <span>{t('newproj.audioDurationLabel')}</span>
         <select value={props.audioDuration} onChange={(e) => props.onAudioDuration(Number(e.target.value))}>

@@ -26,6 +26,7 @@ let shellInitialized = false;
 
 export function initDesktopNimiShell(): void {
   if (typeof document === 'undefined') return;
+  if (!shellInitialized) document.documentElement.dataset.nimiScheme = 'light';
   const bootstrap = readDesktopShellBootstrap();
   if (!document.getElementById('nimi-shell-bootstrap') && bootstrap) {
     const script = document.createElement('script');

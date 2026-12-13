@@ -68,11 +68,19 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
   const [run, setRun] = useState('');
   const [statusUnknown, setStatusUnknown] = useState(false);
   const [error, setError] = useState('');
+  const needsModels = /AI_CONFIG|MODEL_UNCONFIGURED/i.test(error);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{ url: string; file: WorkspaceFile } | null>(null);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [project]);
+  useEffect(() => {
+    if (!needsModels) return;
+    const shell = getNimiShell();
+    const clearModelIssue = () => setError(current => current === error ? '' : current);
+    shell?.addEventListener('nimi:slot-change', clearModelIssue);
+    return () => shell?.removeEventListener('nimi:slot-change', clearModelIssue);
+  }, [needsModels, error]);
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview.url);
   }, [preview]);
@@ -181,9 +189,9 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
       {error && (
         <p role="alert">
           {error}{' '}
-          {/AI_CONFIG|MODEL_UNCONFIGURED/i.test(error) && (
-            <button type="button" onClick={() => getNimiShell()?.openModelDrawer('main')}>
-              {label('Choose a design model', '选择设计模型')}
+          {needsModels && (
+            <button type="button" onClick={() => getNimiShell()?.openCenter({ section: 'models' })}>
+              {label('Open model settings', '打开模型设置')}
             </button>
           )}
         </p>

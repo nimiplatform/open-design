@@ -41,12 +41,19 @@ describe('NewProjectPanel media choices', () => {
       kind: 'image', imageModel: 'image.generate', imageAspect: '1:1',
     });
     expect(screen.queryByTestId('model-picker-trigger')).toBeNull();
+    expect(document.querySelector('nimi-model-pill')?.getAttribute('slot-id')).toBe('image');
+  });
+
+  it('opens the video slot for generated videos', () => {
+    expect(createFromTab('Video')).toMatchObject({ kind: 'video', videoModel: 'video.generate' });
+    expect(document.querySelector('nimi-model-pill')?.getAttribute('slot-id')).toBe('video');
   });
 
   it('keeps HyperFrames as an explicit local video option', () => {
     expect(createFromTab('Video', 'HyperFrames')).toMatchObject({
       kind: 'video', videoModel: 'hyperframes-html',
     });
+    expect(document.querySelector('nimi-model-pill')).toBeNull();
   });
 
   it.each([
@@ -55,6 +62,7 @@ describe('NewProjectPanel media choices', () => {
     ['Speech / TTS', 'speech', 'audio.synthesize'],
   ])('creates %s projects with the selected audio task', (choice, audioKind, audioModel) => {
     expect(createFromTab('Audio', choice)).toMatchObject({ kind: 'audio', audioKind, audioModel });
+    expect(document.querySelector('nimi-model-pill')?.getAttribute('slot-id')).toBe(audioKind);
   });
 
   it('retains a template and its aspect without overriding the app model', async () => {

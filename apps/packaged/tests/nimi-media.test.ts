@@ -2,6 +2,22 @@ import { expect, it, vi } from 'vitest';
 import type { NimiElectronAppBusinessServices } from '@nimiplatform/kit/shell/electron/main';
 import { generateDesignMedia } from '../src/nimi-media.js';
 
+it.each([
+  ['image', undefined, 'image', 'image-generate'],
+  ['audio', 'speech', 'speech', 'speech-synthesize'],
+  ['audio', 'sfx', 'sfx', 'sound-effect-generate'],
+  ['audio', 'music', 'music', 'music-generate'],
+] as const)('submits %s %s on its own slot', async (surface, audioKind, slotId, type) => {
+  const submit = vi.fn().mockRejectedValue(new Error('job unavailable'));
+  const services = { ai: { scenarioJobs: { submit } } } as unknown as NimiElectronAppBusinessServices;
+  await expect(generateDesignMedia(services, {
+    surface, ...(audioKind ? { audioKind } : {}), prompt: 'Morning', refs: [],
+  }, new AbortController().signal, 'media-request')).rejects.toThrow('job unavailable');
+  expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type }), {
+    clientSubmissionId: 'media-request', selection: { slotId },
+  });
+});
+
 it('retrieves a native video job that completes on a later Get without resubmitting generation', async () => {
   const id = 'job-video-1';
   const bytes = Uint8Array.of(1, 2, 3, 4);
@@ -20,6 +36,9 @@ it('retrieves a native video job that completes on a later Get without resubmitt
   const result = await generateDesignMedia(services as unknown as NimiElectronAppBusinessServices,
     { surface: 'video', prompt: 'A green leaf', refs: [], duration: 5 }, new AbortController().signal, 'open-design-video-1');
   expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ type: 'video-generate' }), {
+    clientSubmissionId: 'open-design-video-1', selection: { slotId: 'video' },
+  });
   expect(get.mock.calls.length).toBeGreaterThanOrEqual(2);
   expect(result).toEqual({ base64: Buffer.from(bytes).toString('base64'), mime: 'video/mp4' });
 }, 15_000);
