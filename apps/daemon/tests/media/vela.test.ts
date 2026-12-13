@@ -16,7 +16,9 @@ vi.mock('../../src/integrations/vela-command.js', async (importOriginal) => {
 });
 
 import { generateMedia } from '../../src/media/index.js';
+import { canonicalMediaModelId } from '../../src/media/models.js';
 import { fetchVelaImageModels } from '../../src/media/vela.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const IMAGE_BYTES = Buffer.from('real-image-output');
 const VIDEO_BYTES = Buffer.from('real-video-output');
@@ -35,17 +37,13 @@ function allValuesAfter(args: string[], flag: string): string[] {
   return values;
 }
 
-describe('Vela media provider', () => {
+describe('Vela media CLI adapter', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
   let projectDir: string;
   let refs: string[];
   let tempOutputDirs: string[];
-  const originalAliases = process.env.OD_MEDIA_MODEL_ALIASES;
-  const originalStubs = process.env.OD_MEDIA_ALLOW_STUBS;
-  const originalPoll = process.env.OD_VELA_VIDEO_POLL_INTERVAL_MS;
-  const originalVideoTimeout = process.env.OD_VELA_VIDEO_TIMEOUT_MS;
 
   beforeEach(async () => {
     runVelaCommandMock.mockReset();
@@ -61,21 +59,27 @@ describe('Vela media provider', () => {
       refs.push(name);
     }
     tempOutputDirs = [];
-    delete process.env.OD_MEDIA_MODEL_ALIASES;
-    delete process.env.OD_MEDIA_ALLOW_STUBS;
-    process.env.OD_VELA_VIDEO_POLL_INTERVAL_MS = '1';
-    process.env.OD_VELA_VIDEO_TIMEOUT_MS = '1000';
+    vi.stubEnv('OD_VELA_VIDEO_POLL_INTERVAL_MS', '1');
+    vi.stubEnv('OD_VELA_VIDEO_TIMEOUT_MS', '1000');
+    return setupMediaAdapter(projectRoot, [
+      {
+        surface: 'image',
+        provider: 'vela',
+        ids: [
+          'vela/gpt-image-2', 'vela/nano-banana-2', 'vela/seedream-5.0', 'vela/seedream-5.5',
+          'vela/seedream-5.0-pro', 'vela/wide-default', 'vela/future-image-pro',
+          'vela/not-in-catalogue', 'vela/t2i-only-image', 'vela/single-ref-image', 'vela/t2i-tiered-no-profiles',
+        ],
+      },
+      {
+        surface: 'video',
+        provider: 'vela',
+        ids: ['vela/doubao-seedance-2-0-260128', 'vela/doubao-seedance-2-5-260628'],
+      },
+    ]);
   });
 
   afterEach(async () => {
-    if (originalAliases == null) delete process.env.OD_MEDIA_MODEL_ALIASES;
-    else process.env.OD_MEDIA_MODEL_ALIASES = originalAliases;
-    if (originalStubs == null) delete process.env.OD_MEDIA_ALLOW_STUBS;
-    else process.env.OD_MEDIA_ALLOW_STUBS = originalStubs;
-    if (originalPoll == null) delete process.env.OD_VELA_VIDEO_POLL_INTERVAL_MS;
-    else process.env.OD_VELA_VIDEO_POLL_INTERVAL_MS = originalPoll;
-    if (originalVideoTimeout == null) delete process.env.OD_VELA_VIDEO_TIMEOUT_MS;
-    else process.env.OD_VELA_VIDEO_TIMEOUT_MS = originalVideoTimeout;
     await rm(root, { recursive: true, force: true });
   });
 
@@ -245,13 +249,13 @@ describe('Vela media provider', () => {
     });
   });
 
-  it('routes the removed Codex image model id through Vela for existing projects', async () => {
+  it('serializes the canonical model from legacy Codex project metadata', async () => {
     mockReadyImage();
 
     const result = await generateMedia({
       ...baseArgs(),
       surface: 'image',
-      model: 'codex-gpt-image-2',
+      model: canonicalMediaModelId('codex-gpt-image-2'),
       output: 'legacy-project.png',
       aspect: '1:1',
     });
@@ -287,14 +291,14 @@ describe('Vela media provider', () => {
   });
 
   it.each(['nano-banana', 'nano-banana-2'])(
-    'routes the unqualified %s alias through the Vela image editor',
+    'uses the canonical model from %s metadata for image edits',
     async (model) => {
       mockReadyImage('image/png');
 
       await generateMedia({
         ...baseArgs(),
         surface: 'image',
-        model,
+        model: canonicalMediaModelId(model),
         image: refs[0]!,
         aspect: '16:9',
         output: 'aliased-edit.png',
@@ -733,7 +737,7 @@ describe('Vela media provider', () => {
     expect(runVelaCommandMock).not.toHaveBeenCalled();
   });
 
-  it('supports static vela/seedream-5.5 and dynamic vela/* image catalogue bypass', async () => {
+  it('uses the published profiles for Seedream and a dynamic image model', async () => {
     runVelaCommandMock.mockImplementation(async (args: string[]) => {
       if (args[0] === 'media' && args[1] === 'models') {
         return JSON.stringify({
@@ -883,7 +887,7 @@ describe('Vela media provider', () => {
     expect(runVelaCommandMock.mock.calls.some(([args]) => args[0] === 'video' && args[1] === 'gen')).toBe(false);
   });
 
-  it('uses the registered Seedance 2.5 ID and enforces the workspace catalogue and durations', async () => {
+  it('uses the Seedance 2.5 ID and enforces the workspace catalogue and durations', async () => {
     const model = 'doubao-seedance-2-5-260628';
     const lengths = Array.from({ length: 27 }, (_, index) => index + 4);
     const args = {

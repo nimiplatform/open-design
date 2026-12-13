@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -274,7 +275,7 @@ async function writeResumableClaude(
   const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const argsLogPath = ${JSON.stringify(argsLogPath)};
@@ -320,9 +321,8 @@ if (attempts === 0) {
   }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, argsLogPath };
+`);
+  return { bin: executable, argsLogPath };
 }
 
 // Fake Claude CLI that always fails with an upstream drop and emits NO
@@ -334,7 +334,7 @@ async function writeNoOutputUpstreamClaude(
 ): Promise<{ bin: string; argsLogPath: string }> {
   const bin = path.join(dir, name);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const argsLogPath = ${JSON.stringify(argsLogPath)};
 if (process.argv.includes('--version')) {
@@ -349,9 +349,8 @@ fs.appendFileSync(argsLogPath, JSON.stringify(process.argv.slice(2)) + '\\n');
 console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-resume-test' }));
 process.stderr.write('Upstream request failed: HTTP 503 before first token.\\n');
 setTimeout(() => process.exit(1), 20);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, argsLogPath };
+`);
+  return { bin: executable, argsLogPath };
 }
 
 // Fake Claude CLI that streams a TEXT block (sets userVisibleOutputSeen) but
@@ -361,7 +360,7 @@ async function writeTextOnlyUpstreamClaude(
   name: string,
 ): Promise<{ bin: string }> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-resume-textonly'); process.exit(0); }
 if (process.argv.includes('--help')) { console.log('Usage: claude -p [--include-partial-messages]'); process.exit(0); }
 console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-resume-test' }));
@@ -371,9 +370,8 @@ console.log(JSON.stringify({
 }));
 process.stderr.write('Upstream request failed: HTTP 503 stream disconnected before completion.\\n');
 setTimeout(() => process.exit(1), 20);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin };
+`);
+  return { bin: executable };
 }
 
 // Fake OpenCode CLI: the first invocation captures a session and commits a
@@ -386,7 +384,7 @@ async function writeClientErrorOpenCode(
   const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const argsLogPath = ${JSON.stringify(argsLogPath)};
@@ -428,9 +426,8 @@ if (attempts === 0) {
   }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, argsLogPath };
+`);
+  return { bin: executable, argsLogPath };
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

@@ -4,41 +4,28 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2uoAAAAASUVORK5CYII=';
 const TEST_NANOBANANA_BASE_URL = 'https://nano-banana-gateway.example.test';
 
-describe('nano-banana media generation', () => {
+describe('Nano Banana image adapter', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-nanobanana-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    process.env.OD_NANOBANANA_API_KEY = 'nano-test-key';
+    vi.stubEnv('OD_NANOBANANA_API_KEY', 'nano-test-key');
+    return setupMediaAdapter(projectRoot, [
+      { surface: 'image', provider: 'nanobanana', ids: ['gemini-3.1-flash-image-preview'] },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    delete process.env.OD_NANOBANANA_API_KEY;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
     await rm(root, { recursive: true, force: true });
   });
 

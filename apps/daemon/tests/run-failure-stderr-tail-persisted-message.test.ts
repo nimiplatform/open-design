@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -185,7 +186,7 @@ function restoreEnv(env: Record<string, string | undefined>): void {
 // verbatim (it contains `${…}` sequences a template literal would eat).
 async function writeStderrEchoClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -195,16 +196,13 @@ console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-std
 process.stderr.write(fs.readFileSync(${JSON.stringify(FIXTURE_PATH)}, 'utf8'));
 setTimeout(() => process.exit(1), 20);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 // Fake Claude CLI that fails with nothing on stderr at all.
 async function writeSilentFailingClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-silent-fail'); process.exit(0); }
@@ -212,10 +210,7 @@ if (process.argv.includes('--help')) { console.log('Usage: claude -p [--include-
 console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-silent-fail' }));
 setTimeout(() => process.exit(1), 20);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

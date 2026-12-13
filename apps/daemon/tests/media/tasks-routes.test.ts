@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
 import path from 'node:path';
 import { stat, writeFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -615,7 +616,7 @@ describe('media task route recovery', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           surface: 'image',
-          model: 'custom-image',
+          model: DESIGN_MEDIA_SLOTS.image.id,
           prompt: 'A proxy failure should not leave a stuck task',
           output: 'proxy-failure.png',
         }),
@@ -629,7 +630,7 @@ describe('media task route recovery', () => {
         {
           error: { status: 400 },
           file: null,
-          model: 'custom-image',
+          model: DESIGN_MEDIA_SLOTS.image.id,
           progress: [],
           projectId,
           status: 'failed',
@@ -642,8 +643,8 @@ describe('media task route recovery', () => {
         .flatMap((args) => args.map(String))
         .find((line) => line.includes(`"task_id":"${taskId}"`) && line.includes('"event":"failed"'));
       expect(diagnostic).toContain(`"project_id":"${projectId}"`);
-      expect(diagnostic).toContain('"model_id":"custom-image"');
-      expect(diagnostic).toContain('"provider_id":"custom-image"');
+      expect(diagnostic).toContain(`"model_id":"${DESIGN_MEDIA_SLOTS.image.id}"`);
+      expect(diagnostic).toContain('"provider_id":"nimi"');
       expect(diagnostic).toContain('"run_id":null');
     } finally {
       errorSpy.mockRestore();

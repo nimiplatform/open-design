@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from '../helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -34,9 +35,8 @@ describe('Pi RPC public Run close', () => {
     { mode: 'cancel', expected: 'canceled' },
   ])('keeps $mode as $expected when the Pi process remains alive after EOF', async ({ mode, expected }) => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-pi-rpc-close-'));
-    const bin = path.join(binDir, 'pi-close-fixture');
     const promptAccepted = path.join(binDir, 'prompt-accepted');
-    await writeFile(bin, `#!${process.execPath}
+    const bin = await writeNodeAgent(path.join(binDir, 'pi-close-fixture'), `#!${process.execPath}
 const readline = require('node:readline');
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('1.1.0'); process.exit(0); }
@@ -63,8 +63,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   // Exercise a natural failure during the grace period, after the turn ends.
   if (mode === 'nonzero') setTimeout(() => process.exit(143), 80);
 });
-`, 'utf8');
-    await chmod(bin, 0o755);
+`);
     // Natural failure must arrive during the production grace period. The
     // test-only fast shutdown belongs to the cases that exercise host teardown.
     if (mode === 'nonzero') delete process.env.PI_GRACEFUL_SHUTDOWN_MS;
@@ -105,7 +104,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }
     const run = await waitForStatus(started.url, runId, run => ['succeeded', 'failed', 'canceled'].includes(run.status));
     expect(run.status, run.error ?? '').toBe(expected);
-    if (mode === 'success') {
+    if (process.platform === 'win32' && (mode === 'success' || mode === 'sigterm-exit')) {
+      // Windows terminates the command tree without delivering POSIX signals.
+      expect(run.exitCode).toBe(1);
+      expect(run.signal ?? null).toBeNull();
+      expect(run.error ?? null).toBeNull();
+    } else if (mode === 'success') {
       expect(run.signal).toBe('SIGTERM');
       expect(run.error ?? null).toBeNull();
     } else if (mode === 'sigterm-exit') {

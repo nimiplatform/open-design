@@ -145,8 +145,13 @@ describe('explicit static comment preparation source boundary', () => {
   it('save failure returns no success and preserves source, then explicit retry succeeds', async () => fixture(async (root) => {
     const file = path.join(root, 'p/index.html');
     await chmod(file, 0o400);
-    try { await expect(prepareCommentIdentity(root, 'p', 'index.html', request)).rejects.toMatchObject({ code: 'EACCES' }); }
-    finally { await chmod(file, 0o600); }
+    try {
+      await expect(prepareCommentIdentity(root, 'p', 'index.html', request)).rejects.toMatchObject({
+        code: process.platform === 'win32' ? 'EPERM' : 'EACCES',
+      });
+    } finally {
+      await chmod(file, 0o600);
+    }
     expect(await readFile(file, 'utf8')).toBe(html);
     expect(await listProjectFileVersions(root, 'p', 'index.html')).toHaveLength(0);
     expect((await prepareCommentIdentity(root, 'p', 'index.html', request)).changed).toBe(true);

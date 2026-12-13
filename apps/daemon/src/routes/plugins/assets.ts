@@ -417,7 +417,9 @@ export function registerPluginAssetRoutes(app: Express, deps: RegisterPluginAsse
       // Media seeking requires byte ranges and the media MIME type. Path and
       // workspace checks above apply before Express serves any partial bytes.
       if (['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.mp4', '.webm'].includes(ext)) {
-        return res.sendFile(resolved);
+        // Apply the dotfile policy inside the plugin, even for a hidden
+        // application data directory.
+        return res.sendFile(path.relative(root, resolved), { root });
       }
       let buf;
       try { buf = await fsp.readFile(resolved); } catch { return res.status(404).json({ error: 'asset not found' }); }

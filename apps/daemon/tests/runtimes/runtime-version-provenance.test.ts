@@ -1,5 +1,6 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeNodeAgent } from '../helpers/node-agent.js';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,14 +21,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function executable(name: string, version: string): string {
+async function executable(name: string, version: string): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), 'od-runtime-version-'));
   roots.push(root);
   const bin = join(root, name);
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(version)}\n`, 'utf8');
-  chmodSync(bin, 0o755);
-  process.env.PATH = `${root}:${originalPath ?? ''}`;
-  return bin;
+  process.env.PATH = [root, originalPath].join(delimiter);
+  return writeNodeAgent(bin, `#!${process.execPath}
+console.log(${JSON.stringify(version)});
+`);
 }
 
 describe('runtime version provenance', () => {
@@ -37,7 +38,7 @@ describe('runtime version provenance', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const start = new Date('2026-09-15T00:00:00Z');
       vi.setSystemTime(start);
-      const bin = executable('opencode', '');
+      const bin = await executable('opencode', '');
       const root = join(bin, '..');
       const count = join(root, 'probes');
       const version = join(root, 'version');
@@ -64,7 +65,7 @@ describe('runtime version provenance', () => {
   it.runIf(process.platform !== 'win32')('bounds repeated missing-version probes and keeps the CLI invocable', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(0);
-    const bin = executable('opencode', '');
+    const bin = await executable('opencode', '');
     const count = join(bin, '..', 'probes');
     writeFileSync(bin, `#!/bin/sh\nprintf x >> '${count}'\nexit 2\n`);
     const env = { OPENCODE_BIN: bin };
@@ -76,7 +77,7 @@ describe('runtime version provenance', () => {
   });
 
   it('remembers the exact detected CLI version for later run telemetry', async () => {
-    executable('claude', 'claude 9.8.7');
+    await executable('claude', 'claude 9.8.7');
 
     const agents = await detectAgents();
 
@@ -88,8 +89,8 @@ describe('runtime version provenance', () => {
   });
 
   it('re-probes when the configured executable changes instead of reusing another binary scope', async () => {
-    const first = executable('claude-first', 'claude 1.0.0');
-    const second = executable('claude-second', 'claude 2.0.0');
+    const first = await executable('claude-first', 'claude 1.0.0');
+    const second = await executable('claude-second', 'claude 2.0.0');
 
     await expect(ensureDetectedRuntimeVersions('claude', { CLAUDE_BIN: first }))
       .resolves.toEqual({ invocable: true, agentCliVersion: 'claude 1.0.0' });
@@ -100,19 +101,19 @@ describe('runtime version provenance', () => {
   it('retains invocability when version output is unavailable', async () => {
     const root = mkdtempSync(join(tmpdir(), 'od-runtime-version-null-'));
     roots.push(root);
-    const spawned = join(root, 'claude-spawned');
-    writeFileSync(spawned, '#!/bin/sh\nexit 2\n', 'utf8');
-    chmodSync(spawned, 0o755);
+    const spawned = await writeNodeAgent(join(root, 'claude-spawned'), `#!${process.execPath}
+process.exit(2);
+`);
 
     await expect(ensureDetectedRuntimeVersions('claude', { CLAUDE_BIN: spawned }))
       .resolves.toEqual({ invocable: true });
   });
 
-  it.runIf(process.platform !== 'win32')(
+  it(
     'records the Vela CLI and its OpenCode companion as separate versions',
     async () => {
-      const vela = executable('vela', 'vela 0.0.26');
-      const opencode = executable('opencode', 'opencode 1.2.3');
+      const vela = await executable('vela', 'vela 0.0.26');
+      const opencode = await executable('opencode', 'opencode 1.2.3');
 
       await detectAgents({
         amr: {

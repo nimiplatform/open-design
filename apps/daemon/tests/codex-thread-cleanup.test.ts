@@ -98,7 +98,11 @@ async function scenario(options: { sourceExit?: string; archive?: string; cleanu
 describe('closed owned Codex thread cleanup over real stdio', () => {
   it.each(['0', '1', 'kill'])('archives only the captured owned ID after physical exit %s', async (sourceExit) => {
     const { cleanup, cleanupRequests } = await scenario({ sourceExit });
-    expect(cleanup).toEqual({ status: 'archived' });
+    // The Windows snapshot can verify the owned set, not late descendants
+    // spawned after the acknowledgement.
+    expect(cleanup).toEqual(process.platform === 'win32'
+      ? { status: 'archived', treeVerified: false }
+      : { status: 'archived' });
     expect(cleanupRequests.map(request => request.method)).toEqual(['initialize', 'initialized', 'thread/archive']);
     expect(cleanupRequests.at(-1)?.params).toEqual({ threadId: 'owned-thread' });
   });
@@ -122,7 +126,10 @@ describe('closed owned Codex thread cleanup over real stdio', () => {
   it('reaps its own hung cleanup process within the existing archive budget', async () => {
     // Real child I/O and actual process closure are the assertion boundary;
     // fake timers would not establish that the precise spawned PID was reaped.
-    expect((await scenario({ archive: 'hang' })).cleanup).toEqual({ status: 'failed', message: 'codex thread cleanup timed out' });
+    expect((await scenario({ archive: 'hang' })).cleanup).toEqual({
+      status: 'failed', message: 'codex thread cleanup timed out',
+      ...(process.platform === 'win32' ? { treeVerified: true, remainingPids: [] } : {}),
+    });
   });
 
   it('does not archive legacy history after a downgrade to paginated-only writer protection', async () => {

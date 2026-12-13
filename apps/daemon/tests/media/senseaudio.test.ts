@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const TEST_SENSEAUDIO_BASE_URL = 'https://senseaudio-gateway.example.test';
 const WIRE_MODEL = 'senseaudio-tts-1.5-260319';
@@ -29,39 +30,25 @@ function buildOkResponse(audioBytes: Buffer, opts?: { audioLength?: number }) {
   );
 }
 
-describe('senseaudio media generation', () => {
+describe('SenseAudio speech and image adapters', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-senseaudio-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    delete process.env.OD_SENSEAUDIO_API_KEY;
-    delete process.env.SENSEAUDIO_API_KEY;
+    vi.stubEnv('OD_SENSEAUDIO_API_KEY', undefined);
+    vi.stubEnv('SENSEAUDIO_API_KEY', undefined);
+    return setupMediaAdapter(projectRoot, [
+      { surface: 'audio', audioKind: 'speech', provider: 'senseaudio', ids: ['senseaudio-tts'] },
+      { surface: 'image', provider: 'senseaudio', ids: ['senseaudio-image-2.0-260319'] },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    delete process.env.OD_SENSEAUDIO_API_KEY;
-    delete process.env.SENSEAUDIO_API_KEY;
     await rm(root, { recursive: true, force: true });
   });
 

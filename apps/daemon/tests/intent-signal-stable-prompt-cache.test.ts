@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -300,7 +301,7 @@ describe('intent signals × stable prompt cache', () => {
 // daemon captures it on turn 1 and resumes with `-s` on later turns.
 async function writeResumingOpencode(dir: string): Promise<string> {
   const bin = path.join(dir, 'opencode');
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const SESSION = ${JSON.stringify(SESSION)};
@@ -323,10 +324,7 @@ process.stdin.on('end', finish);
 process.stdin.on('error', finish);
 setTimeout(finish, 1500);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 // A freeform project (no metadata kind): the maybe-deck framework gate only

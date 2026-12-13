@@ -1,7 +1,7 @@
 import { promises as fsp } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defineConnectorTool, type ConnectorCatalogDefinition } from '../src/connectors/catalog.js';
 import type { ConnectorService } from '../src/connectors/service.js';
@@ -14,9 +14,20 @@ import {
   __resetExtractionsForTests,
   listExtractions,
 } from '../src/memory-extractions.js';
+import { memoryProvider, useMemoryHost } from './helpers/memory-host.js';
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: vi.fn(() => { throw new Error('Unexpected memory CLI launch'); }),
+}));
 
 const dataDir = path.join(process.env.OD_DATA_DIR ?? process.cwd(), 'memory-connectors-test');
-const originalFetch = globalThis.fetch;
+const generate = useMemoryHost([{
+  type: 'project',
+  name: 'OpenDesign design memory',
+  description: 'Connector memories should stay design-related',
+  body: 'OpenDesign connector memories should focus on design preferences, UI decisions, and visual references rather than generic app activity.',
+}]);
 
 const notionDefinition: ConnectorCatalogDefinition = {
   id: 'notion',
@@ -85,39 +96,14 @@ describe('connector memory extraction', () => {
   beforeEach(async () => {
     await fsp.rm(memoryDir(dataDir), { recursive: true, force: true });
     __resetExtractionsForTests();
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({
-              entries: [
-                {
-                  type: 'project',
-                  name: 'OpenDesign design memory',
-                  description: 'Connector memories should stay design-related',
-                  body: 'OpenDesign connector memories should focus on design preferences, UI decisions, and visual references rather than generic app activity.',
-                },
-              ],
-            }),
-          },
-        },
-      ],
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
+    vi.mocked(spawn).mockClear();
     await writeMemoryConfig(dataDir, {
-      extraction: {
-        provider: 'openai',
-        apiKey: 'sk-test',
-        model: 'gpt-4o-mini',
-      },
+      extraction: { provider: 'openai', apiKey: 'legacy-test-key', model: 'legacy-model' },
     });
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
+    return () => {
+      expect(spawn).not.toHaveBeenCalled();
+      expect(JSON.stringify(generate.mock.calls)).not.toMatch(/legacy-test-key|legacy-model/);
+    };
   });
 
   it('reads connected app context and returns reviewable memory suggestions', async () => {
@@ -157,6 +143,7 @@ describe('connector memory extraction', () => {
     expect(listExtractions()[0]).toMatchObject({
       kind: 'connector',
       phase: 'success',
+      provider: memoryProvider,
       writtenCount: 0,
     });
   });
@@ -506,10 +493,7 @@ describe('connector memory extraction', () => {
         summary: expect.stringContaining('Read page content: 设计思路'),
       }),
     ]);
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const [, init] = fetchMock.mock.calls[0]!;
-    const requestBody = JSON.parse(String(init?.body));
-    expect(requestBody.messages[1].content).toContain('comfyui 用黑色 logo');
+    expect(generate.mock.calls[0]![1]).toContain('comfyui 用黑色 logo');
     expect(result.suggestions).toHaveLength(1);
   });
 
@@ -681,18 +665,7 @@ describe('connector memory extraction', () => {
   });
 
   it('does not invent suggestions when the model finds no design memory', async () => {
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({ entries: [] }),
-          },
-        },
-      ],
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
+    generate.mockResolvedValueOnce(JSON.stringify({ entries: [] }));
     const service = createNotionService();
 
     const result = await suggestMemoryFromConnectors(dataDir, {
@@ -704,21 +677,12 @@ describe('connector memory extraction', () => {
 
     expect(result.attemptedLLM).toBe(true);
     expect(result.suggestions).toEqual([]);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(listExtractions()[0]).toMatchObject({ phase: 'success', proposedCount: 0, writtenCount: 0 });
   });
 
   it('keeps derived read summaries out of suggested memories', async () => {
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({ entries: [] }),
-          },
-        },
-      ],
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
+    generate.mockResolvedValueOnce(JSON.stringify({ entries: [] }));
     const service = {
       ...createNotionService(),
       execute: async (request: { connectorId: string; toolName: string; input: unknown }) => ({
@@ -753,36 +717,27 @@ describe('connector memory extraction', () => {
       }),
     ]);
     expect(result.suggestions).toEqual([]);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(listExtractions()[0]).toMatchObject({ phase: 'success', proposedCount: 0, writtenCount: 0 });
   });
 
   it('filters connector meta copy even when the model returns it', async () => {
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      choices: [
+    generate.mockResolvedValueOnce(JSON.stringify({
+      entries: [
         {
-          message: {
-            content: JSON.stringify({
-              entries: [
-                {
-                  type: 'reference',
-                  name: 'GitHub context summary',
-                  description: 'Summary from GitHub',
-                  body: 'OpenDesign read GitHub via List notifications. Summary: Found 5 readable items from GitHub. Save this if it should be reused as context in future chats.',
-                },
-                {
-                  type: 'feedback',
-                  name: 'UI density preference',
-                  description: 'The user prefers denser design interfaces',
-                  body: 'The user prefers OpenDesign UI to use higher information density with clear hierarchy instead of spacious marketing-style cards.',
-                },
-              ],
-            }),
-          },
+          type: 'reference',
+          name: 'GitHub context summary',
+          description: 'Summary from GitHub',
+          body: 'OpenDesign read GitHub via List notifications. Summary: Found 5 readable items from GitHub. Save this if it should be reused as context in future chats.',
+        },
+        {
+          type: 'feedback',
+          name: 'UI density preference',
+          description: 'The user prefers denser design interfaces',
+          body: 'The user prefers OpenDesign UI to use higher information density with clear hierarchy instead of spacious marketing-style cards.',
         },
       ],
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
+    }));
 
     const result = await suggestMemoryFromConnectors(dataDir, {
       projectsRoot: process.cwd(),
@@ -800,331 +755,70 @@ describe('connector memory extraction', () => {
     ]);
   });
 
-  it('uses the current Local CLI for same-as-chat connector suggestions', async () => {
+  it.each([
+    { chatAgentId: 'claude', chatModel: 'default', type: 'feedback', name: 'Design memory source' },
+    { chatAgentId: 'opencode', chatModel: 'openai/gpt-5', type: 'project', name: 'OpenCode design memory' },
+    { chatAgentId: 'codex', chatModel: 'gpt-5', type: 'project', name: 'Codex design memory' },
+  ])('keeps same-as-chat $chatAgentId suggestions on Nimi', async ({ chatAgentId, chatModel, type, name }) => {
     await writeMemoryConfig(dataDir, { extraction: null });
-    const localCliRunner = vi.fn(async () => JSON.stringify({
-      entries: [
-        {
-          type: 'feedback',
-          name: 'Design memory source',
-          description: 'Connector memory should use Claude Code',
-          body: 'OpenDesign connector memory extraction should use the same Claude Code Local CLI selected for chat when the memory model is set to same as chat.',
-        },
-      ],
+    const localCliRunner = vi.fn(async () => { throw new Error('Unexpected local CLI request'); });
+    generate.mockResolvedValueOnce(JSON.stringify({
+      entries: [{ type, name, description: 'Visual preferences', body: 'Use a dark UI with clear hierarchy.' }],
     }));
 
     const result = await suggestMemoryFromConnectors(dataDir, {
       projectsRoot: process.cwd(),
       projectRoot: process.cwd(),
       connectorIds: ['notion'],
-      chatAgentId: 'claude',
-      chatModel: 'default',
+      chatAgentId,
+      chatModel,
       service: createNotionService(),
       localCliRunner,
     });
 
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-    expect(localCliRunner).toHaveBeenCalledWith(expect.objectContaining({
-      agentId: 'claude',
-      model: 'default',
-      projectRoot: process.cwd(),
-      dataDir,
-    }));
-    expect(result.suggestions).toEqual([
-      expect.objectContaining({
-        type: 'feedback',
-        name: 'Design memory source',
-      }),
-    ]);
-    expect(listExtractions()[0]).toMatchObject({
-      kind: 'connector',
-      phase: 'success',
-      provider: {
-        kind: 'anthropic',
-        model: 'default',
-        credentialSource: 'chat-cli',
-      },
-    });
-  });
-
-  it('uses OpenCode Local CLI for same-as-chat connector suggestions', async () => {
-    await writeMemoryConfig(dataDir, { extraction: null });
-    const localCliRunner = vi.fn(async () => JSON.stringify({
-      entries: [
-        {
-          type: 'project',
-          name: 'OpenCode design memory',
-          description: 'Connector memory should use OpenCode',
-          body: 'OpenDesign connector memory extraction should use the same OpenCode Local CLI selected for chat instead of falling back to an OpenAI API key.',
-        },
-      ],
-    }));
-
-    const result = await suggestMemoryFromConnectors(dataDir, {
-      projectsRoot: process.cwd(),
-      projectRoot: process.cwd(),
-      connectorIds: ['notion'],
-      chatAgentId: 'opencode',
-      chatModel: 'openai/gpt-5',
-      service: createNotionService(),
-      localCliRunner,
-    });
-
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-    expect(localCliRunner).toHaveBeenCalledWith(expect.objectContaining({
-      agentId: 'opencode',
-      model: 'openai/gpt-5',
-      projectRoot: process.cwd(),
-      dataDir,
-    }));
-    expect(result.suggestions).toEqual([
-      expect.objectContaining({
-        type: 'project',
-        name: 'OpenCode design memory',
-      }),
-    ]);
-    expect(listExtractions()[0]).toMatchObject({
-      kind: 'connector',
-      phase: 'success',
-      provider: {
-        kind: 'openai',
-        model: 'openai/gpt-5',
-        credentialSource: 'chat-cli',
-      },
-    });
-  });
-
-  it('uses Codex Local CLI for same-as-chat connector suggestions', async () => {
-    await writeMemoryConfig(dataDir, { extraction: null });
-    const localCliRunner = vi.fn(async () => JSON.stringify({
-      entries: [
-        {
-          type: 'project',
-          name: 'Codex design memory',
-          description: 'Connector memory should use Codex',
-          body: 'OpenDesign connector memory extraction should use the same Codex Local CLI selected for chat instead of falling back to an OpenAI API key.',
-        },
-      ],
-    }));
-
-    const result = await suggestMemoryFromConnectors(dataDir, {
-      projectsRoot: process.cwd(),
-      projectRoot: process.cwd(),
-      connectorIds: ['notion'],
-      chatAgentId: 'codex',
-      chatModel: 'gpt-5',
-      service: createNotionService(),
-      localCliRunner,
-    });
-
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-    expect(localCliRunner).toHaveBeenCalledWith(expect.objectContaining({
-      agentId: 'codex',
-      model: 'gpt-5',
-      projectRoot: process.cwd(),
-      dataDir,
-    }));
-    expect(result.suggestions).toEqual([
-      expect.objectContaining({
-        type: 'project',
-        name: 'Codex design memory',
-      }),
-    ]);
-    expect(listExtractions()[0]).toMatchObject({
-      kind: 'connector',
-      phase: 'success',
-      provider: {
-        kind: 'openai',
-        model: 'gpt-5',
-        credentialSource: 'chat-cli',
-      },
-    });
-  });
-
-  it('runs Codex Local CLI through JSON event stream with stdin prompt', async () => {
-    await writeMemoryConfig(dataDir, { extraction: null });
-    const tempDir = await fsp.mkdtemp(path.join(tmpdir(), 'od-codex-memory-'));
-    const binPath = path.join(tempDir, 'codex');
-    const capturePath = path.join(tempDir, 'capture.json');
-    const previousPath = process.env.PATH;
-    const previousCapture = process.env.OD_MEMORY_CODEX_ARGS_OUT;
-
-    await fsp.writeFile(
-      binPath,
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-const stdin = fs.readFileSync(0, 'utf8');
-fs.writeFileSync(process.env.OD_MEMORY_CODEX_ARGS_OUT, JSON.stringify({ args, stdin }));
-process.stdout.write(JSON.stringify({
-  type: 'item.completed',
-  item: {
-    type: 'agent_message',
-    text: JSON.stringify({
-      entries: [{
-        type: 'project',
-        name: 'Codex stdin prompt',
-        description: 'Codex memory used stdin',
-        body: 'OpenDesign connector memory extraction should pass the compacted prompt to Codex stdin and parse the JSON event stream response.'
-      }]
-    })
-  }
-}) + '\\n');
-`,
-      'utf8',
+    expect(localCliRunner).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('You are a design-memory extractor'),
+      expect.stringContaining('OpenDesign connector memory should collect design preferences'),
+      expect.any(AbortSignal),
     );
-    await fsp.chmod(binPath, 0o755);
-
-    try {
-      process.env.PATH = `${tempDir}${path.delimiter}${previousPath ?? ''}`;
-      process.env.OD_MEMORY_CODEX_ARGS_OUT = capturePath;
-
-      const result = await suggestMemoryFromConnectors(dataDir, {
-        projectsRoot: process.cwd(),
-        projectRoot: process.cwd(),
-        connectorIds: ['notion'],
-        chatAgentId: 'codex',
-        chatModel: 'gpt-5',
-        service: createNotionService(),
-      });
-
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-      expect(result.suggestions).toEqual([
-        expect.objectContaining({
-          type: 'project',
-          name: 'Codex stdin prompt',
-        }),
-      ]);
-
-      const captured = JSON.parse(await fsp.readFile(capturePath, 'utf8'));
-      expect(captured.args).toEqual(expect.arrayContaining([
-        'exec',
-        '--json',
-        '--skip-git-repo-check',
-        '-C',
-        process.cwd(),
-        '--model',
-        'gpt-5',
-      ]));
-      expect(captured.stdin).toContain('You are a design-memory extractor');
-      expect(captured.stdin).toContain('OpenDesign connector memory should collect design preferences');
-    } finally {
-      if (previousPath == null) {
-        delete process.env.PATH;
-      } else {
-        process.env.PATH = previousPath;
-      }
-      if (previousCapture == null) {
-        delete process.env.OD_MEMORY_CODEX_ARGS_OUT;
-      } else {
-        process.env.OD_MEMORY_CODEX_ARGS_OUT = previousCapture;
-      }
-      await fsp.rm(tempDir, { recursive: true, force: true });
-    }
+    expect(result.suggestions).toEqual([
+      expect.objectContaining({ type, name, source: expect.objectContaining({ connectorId: 'notion' }) }),
+    ]);
+    expect(listExtractions()[0]).toMatchObject({
+      kind: 'connector', phase: 'success', provider: memoryProvider, writtenCount: 0,
+    });
   });
 
-  it('runs OpenCode Local CLI memory extraction with the prompt on stdin', async () => {
+  it.each([
+    { chatAgentId: 'codex', chatModel: 'gpt-5' },
+    { chatAgentId: 'opencode', chatModel: 'openai/gpt-5' },
+  ])('never launches $chatAgentId with the connector prompt when Nimi denies it', async ({ chatAgentId, chatModel }) => {
     await writeMemoryConfig(dataDir, { extraction: null });
-    const tempDir = await fsp.mkdtemp(path.join(tmpdir(), 'od-opencode-memory-'));
-    const binPath = path.join(tempDir, 'opencode-cli');
-    const capturePath = path.join(tempDir, 'capture.json');
-    const previousPath = process.env.PATH;
-    const previousCapture = process.env.OD_MEMORY_OPENCODE_ARGS_OUT;
+    generate.mockRejectedValueOnce(new Error('Nimi request denied'));
+    const result = await suggestMemoryFromConnectors(dataDir, {
+      projectsRoot: process.cwd(),
+      projectRoot: process.cwd(),
+      connectorIds: ['notion'],
+      chatAgentId,
+      chatModel,
+      service: createNotionService(),
+    });
 
-    // Model the real `opencode run` arg parser: `-f, --file` is a yargs
-    // *array* option, so it greedily swallows every following non-flag
-    // token as a file path. Any captured path that doesn't exist makes the
-    // real CLI exit 1 with "File not found: <token>" — which is exactly how
-    // a trailing positional message after `--file` crashed extraction. The
-    // supported one-shot shape is bare `run` with the prompt on stdin.
-    await fsp.writeFile(
-      binPath,
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-const stdin = fs.readFileSync(0, 'utf8');
-const files = [];
-const fileFlag = args.findIndex((a) => a === '--file' || a === '-f');
-if (fileFlag >= 0) {
-  for (let i = fileFlag + 1; i < args.length; i += 1) {
-    if (args[i].startsWith('-')) break;
-    files.push(args[i]);
-  }
-}
-fs.writeFileSync(process.env.OD_MEMORY_OPENCODE_ARGS_OUT, JSON.stringify({ args, stdin, files }));
-for (const f of files) {
-  if (!fs.existsSync(f)) {
-    process.stderr.write('Error: File not found: ' + f + '\\n');
-    process.exit(1);
-  }
-}
-process.stdout.write(JSON.stringify({
-  type: 'text',
-  part: {
-    type: 'text',
-    text: JSON.stringify({
-      entries: [{
-        type: 'project',
-        name: 'OpenCode stdin prompt',
-        description: 'OpenCode memory used stdin',
-        body: 'OpenDesign connector memory extraction should pass the compacted prompt to OpenCode on stdin and parse the JSON event stream response.'
-      }]
-    })
-  }
-}) + '\\n');
-`,
-      'utf8',
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('You are a design-memory extractor'),
+      expect.stringContaining('OpenDesign connector memory should collect design preferences'),
+      expect.any(AbortSignal),
     );
-    await fsp.chmod(binPath, 0o755);
-
-    try {
-      process.env.PATH = `${tempDir}${path.delimiter}${previousPath ?? ''}`;
-      process.env.OD_MEMORY_OPENCODE_ARGS_OUT = capturePath;
-
-      const result = await suggestMemoryFromConnectors(dataDir, {
-        projectsRoot: process.cwd(),
-        projectRoot: process.cwd(),
-        connectorIds: ['notion'],
-        chatAgentId: 'opencode',
-        chatModel: 'openai/gpt-5',
-        service: createNotionService(),
-      });
-
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-      expect(result.suggestions).toEqual([
-        expect.objectContaining({
-          type: 'project',
-          name: 'OpenCode stdin prompt',
-        }),
-      ]);
-
-      const captured = JSON.parse(await fsp.readFile(capturePath, 'utf8'));
-      expect(captured.args).toEqual(expect.arrayContaining([
-        'run',
-        '--format',
-        'json',
-        'openai/gpt-5',
-      ]));
-      // The prompt rides on stdin like the chat-run path; no `--file`
-      // attachment (whose array option would swallow any trailing message).
-      expect(captured.args).not.toContain('--file');
-      expect(captured.args).not.toContain('-f');
-      expect(captured.files).toEqual([]);
-      expect(captured.stdin).toContain('You are a design-memory extractor');
-      expect(captured.stdin).toContain('OpenDesign connector memory should collect design preferences');
-    } finally {
-      if (previousPath == null) {
-        delete process.env.PATH;
-      } else {
-        process.env.PATH = previousPath;
-      }
-      if (previousCapture == null) {
-        delete process.env.OD_MEMORY_OPENCODE_ARGS_OUT;
-      } else {
-        process.env.OD_MEMORY_OPENCODE_ARGS_OUT = previousCapture;
-      }
-      await fsp.rm(tempDir, { recursive: true, force: true });
-    }
+    expect(result.attemptedLLM).toBe(true);
+    expect(result.suggestions).toEqual([]);
+    expect(result.connectors[0]).toMatchObject({ connectorId: 'notion', status: 'succeeded' });
+    expect(listExtractions()).toEqual([
+      expect.objectContaining({
+        kind: 'connector', phase: 'failed', provider: memoryProvider, error: 'Nimi request denied',
+      }),
+    ]);
+    await expect(readMemoryEntry(dataDir, 'project_opendesign_design_memory')).resolves.toBeNull();
   });
 
   it('reads connected app context and saves connector-sourced memory', async () => {
@@ -1167,6 +861,7 @@ process.stdout.write(JSON.stringify({
     expect(listExtractions()[0]).toMatchObject({
       kind: 'connector',
       phase: 'success',
+      provider: memoryProvider,
       writtenCount: 1,
     });
   });

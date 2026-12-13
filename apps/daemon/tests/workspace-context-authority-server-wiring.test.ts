@@ -1,6 +1,8 @@
 import type { Server } from 'node:http';
 import { createServer } from 'node:http';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -55,6 +57,7 @@ afterEach(async () => {
       await new Promise<void>((resolve) => current.close(() => resolve()));
     }
   }
+  (await import('../src/db.js')).closeDatabase();
   if (scratch) await rm(scratch, { recursive: true, force: true });
   scratch = null;
   for (const [key, value] of savedEnv) {
@@ -500,11 +503,5 @@ process.stdout.write(JSON.stringify([]) + '\\n');
     'utf8',
   );
   const bin = join(root, 'vela');
-  await writeFile(
-    bin,
-    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`,
-    'utf8',
-  );
-  await chmod(bin, 0o755);
-  return bin;
+  return writeNodeAgent(bin, `#!${process.execPath}\nimport(${JSON.stringify(pathToFileURL(script).href)});\n`);
 }

@@ -1111,12 +1111,13 @@ describe('2026-09-14 retry replaces the old error surface without erasing histor
     await act(async () => gate.resolve(insufficient()));
     await waitFor(() => expect(screen.getByTestId('chat-upgrade-card')).toBeTruthy());
     view.unmount();
+    chatSurface.props = null;
     renderProjectView(amrConfig);
-    await waitFor(() => expect(chatSurface.props?.messages.some((message) =>
-      message.id === cloudFailedAssistant.id,
-    )).toBe(true));
+    await waitFor(() => {
+      expect(chatSurface.props?.messagesConversationId).toBe('conv-a');
+      expectOriginalFailurePreserved();
+    });
     expect(screen.queryByTestId('chat-run-error-card')).toBeNull();
-    expectOriginalFailurePreserved();
   });
 
   it('restricted session storage does not stop the accepted retry consuming its old card', async () => {

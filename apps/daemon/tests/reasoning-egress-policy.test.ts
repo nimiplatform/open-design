@@ -1,18 +1,12 @@
 import type http from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { authorizeReasoningEgress, type ReasoningEgressRouteKind } from '../src/reasoning-egress.js';
 import { startServer } from '../src/server.js';
 
 type FetchInput = Parameters<typeof fetch>[0];
 type FetchInit = Parameters<typeof fetch>[1];
 
 const realFetch = globalThis.fetch;
-
-function sseResponse(body: string): Response {
-  return new Response(new TextEncoder().encode(body), {
-    status: 200,
-    headers: { 'content-type': 'text/event-stream' },
-  });
-}
 
 describe('reasoningExecution egress policy', () => {
   let baseUrl: string;
@@ -54,29 +48,40 @@ describe('reasoningExecution egress policy', () => {
     });
   }
 
+  // Test the policy independently. Nimi must keep the direct HTTP endpoints
+  // closed even for requests that pass the policy.
+  async function expectRouteRemoved(path: string, body: Record<string, unknown>) {
+    const fetchMock = stubUnexpectedUpstreamFetch();
+    const res = await postJson(path, body);
+    expect(res.status).toBe(404);
+    const payload = await res.text();
+    if (path.includes('/finalize/')) {
+      // Reject the provider before even attempting to load the project.
+      expect(JSON.parse(payload)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    }
+    if (typeof body.apiKey === 'string') expect(payload).not.toContain(body.apiKey);
+    expect(fetchMock).not.toHaveBeenCalled();
+  }
+
   async function expectReasoningDenied(
     path: string,
     body: Record<string, unknown>,
-    expected: { routeKind: string; provider: string; code?: string; status?: number },
+    expected: { routeKind: ReasoningEgressRouteKind; provider: string; code?: string; status?: number },
   ) {
-    const fetchMock = stubUnexpectedUpstreamFetch();
-    const res = await postJson(path, body);
-    expect(res.status).toBe(expected.status ?? 403);
-    const payload = await res.json() as {
-      error: {
-        code: string;
-        data: Record<string, unknown>;
-      };
-    };
-    expect(payload.error.code).toBe(expected.code ?? 'reasoning_execution_disabled');
-    expect(payload.error.data).toMatchObject({
+    const denial = authorizeReasoningEgress({
       routeKind: expected.routeKind,
       provider: expected.provider,
+      policy: body.reasoningExecution,
+      ...(typeof body.baseUrl === 'string' ? { resolvedBaseUrl: body.baseUrl } : {}),
+      ...(typeof body.model === 'string' ? { model: body.model } : {}),
     });
-    if (typeof body.apiKey === 'string') {
-      expect(JSON.stringify(payload)).not.toContain(body.apiKey);
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(denial).toMatchObject({
+      status: expected.status ?? 403,
+      code: expected.code ?? 'reasoning_execution_disabled',
+      data: { routeKind: expected.routeKind, provider: expected.provider },
+    });
+    if (typeof body.apiKey === 'string') expect(JSON.stringify(denial)).not.toContain(body.apiKey);
+    await expectRouteRemoved(path, body);
   }
 
   const disabledPolicy = { mode: 'disabled' };
@@ -238,15 +243,8 @@ describe('reasoningExecution egress policy', () => {
     );
   });
 
-  it('allows proxy egress only when base URL and model are allowlisted', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const res = await postJson('/api/proxy/openai/stream', {
+  it('accepts an allowlisted URL and model in policy while keeping the OpenAI proxy closed', async () => {
+    const body = {
       baseUrl: 'http://localhost:1234/v1/',
       apiKey: 'sk-openai',
       model: 'gpt-test',
@@ -256,25 +254,19 @@ describe('reasoningExecution egress policy', () => {
         allowedBaseUrls: ['http://localhost:1234/v1'],
         allowedModels: ['gpt-test'],
       },
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toContain('event: end');
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:1234/v1/chat/completions',
-      expect.objectContaining({ method: 'POST' }),
-    );
+    };
+    expect(authorizeReasoningEgress({
+      routeKind: 'proxy',
+      provider: 'openai',
+      policy: body.reasoningExecution,
+      resolvedBaseUrl: body.baseUrl,
+      model: body.model,
+    })).toBeNull();
+    await expectRouteRemoved('/api/proxy/openai/stream', body);
   });
 
-  it('canonicalizes Google proxy model ids before checking the allowlist', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const res = await postJson('/api/proxy/google/stream', {
+  it('canonicalizes Google model ids without reopening the Google proxy', async () => {
+    const body = {
       baseUrl: 'https://generativelanguage.googleapis.com',
       apiKey: 'google-key',
       model: 'models/gemini-test',
@@ -284,14 +276,15 @@ describe('reasoningExecution egress policy', () => {
         allowedBaseUrls: ['https://generativelanguage.googleapis.com'],
         allowedModels: ['gemini-test'],
       },
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toContain('event: end');
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:streamGenerateContent?alt=sse',
-      expect.objectContaining({ method: 'POST' }),
-    );
+    };
+    expect(authorizeReasoningEgress({
+      routeKind: 'proxy',
+      provider: 'google',
+      policy: body.reasoningExecution,
+      resolvedBaseUrl: body.baseUrl,
+      model: body.model,
+    })).toBeNull();
+    await expectRouteRemoved('/api/proxy/google/stream', body);
   });
 
   it('denies allowlist proxy egress when the resolved base URL is not allowlisted', async () => {

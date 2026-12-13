@@ -14,6 +14,28 @@ import {
 
 const TEST_NANOBANANA_BASE_URL = 'https://nano-banana-gateway.example.test';
 
+const TAVILY_ENV_KEYS = ['OD_TAVILY_API_KEY', 'TAVILY_API_KEY'];
+
+beforeEach(() => {
+  for (const key of TAVILY_ENV_KEYS) vi.stubEnv(key, undefined);
+  vi.stubEnv('OD_MEDIA_MODEL_ALIASES', undefined);
+  vi.stubEnv('OD_SANDBOX_MODE', undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+// Legacy credential parsing is independent of the Settings provider allowlist.
+function expectNoMediaCredentials(masked: Awaited<ReturnType<typeof readMaskedConfig>>) {
+  expect(masked).toEqual({
+    providers: {
+      tavily: { configured: false, source: 'unset', apiKeyTail: '', baseUrl: '' },
+    },
+    aliases: { effective: {}, env: {}, stored: {} },
+  });
+}
+
 const OPENAI_ENV_KEYS = [
   'OD_OPENAI_API_KEY',
   'OPENAI_API_KEY',
@@ -21,7 +43,7 @@ const OPENAI_ENV_KEYS = [
   'AZURE_OPENAI_API_KEY',
 ];
 
-describe('media-config OpenAI auth-file fallback', () => {
+describe('media-config credentials and storage', () => {
   let homeDir: string;
   let projectRoot: string;
   const originalHome = process.env.HOME;
@@ -30,7 +52,6 @@ describe('media-config OpenAI auth-file fallback', () => {
   );
   const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
   const originalDataDir = process.env.OD_DATA_DIR;
-  const originalSandboxMode = process.env.OD_SANDBOX_MODE;
   let homedirSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
@@ -43,7 +64,6 @@ describe('media-config OpenAI auth-file fallback', () => {
     }
     delete process.env.OD_MEDIA_CONFIG_DIR;
     delete process.env.OD_DATA_DIR;
-    delete process.env.OD_SANDBOX_MODE;
   });
 
   afterEach(async () => {
@@ -69,11 +89,6 @@ describe('media-config OpenAI auth-file fallback', () => {
     } else {
       process.env.OD_DATA_DIR = originalDataDir;
     }
-    if (originalSandboxMode == null) {
-      delete process.env.OD_SANDBOX_MODE;
-    } else {
-      process.env.OD_SANDBOX_MODE = originalSandboxMode;
-    }
     homedirSpy.mockRestore();
     await rm(homeDir, { recursive: true, force: true });
     await rm(projectRoot, { recursive: true, force: true });
@@ -91,10 +106,6 @@ describe('media-config OpenAI auth-file fallback', () => {
     await writeFile(file, JSON.stringify(data), 'utf8');
   }
 
-  function openaiProvider(masked: { providers: unknown }) {
-    return (masked.providers as Record<string, unknown>).openai;
-  }
-
   it('ignores Hermes openai-codex OAuth for media generation', async () => {
     await writeHomeJson('.hermes/auth.json', {
       providers: {
@@ -108,11 +119,7 @@ describe('media-config OpenAI auth-file fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('');
-    expect(openaiProvider(masked)).toMatchObject({
-      configured: false,
-      source: 'unset',
-      apiKeyTail: '',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('ignores Codex OAuth tokens for media generation', async () => {
@@ -124,15 +131,11 @@ describe('media-config OpenAI auth-file fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('');
-    expect(openaiProvider(masked)).toMatchObject({
-      configured: false,
-      source: 'unset',
-      apiKeyTail: '',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('does not read host OpenAI auth files in sandbox mode', async () => {
-    process.env.OD_SANDBOX_MODE = '1';
+    vi.stubEnv('OD_SANDBOX_MODE', '1');
     await writeHomeJson('.hermes/auth.json', {
       providers: {
         'openai-codex': {
@@ -149,10 +152,7 @@ describe('media-config OpenAI auth-file fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('');
-    expect(openaiProvider(masked)).toMatchObject({
-      configured: false,
-      source: 'unset',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('uses explicit OPENAI_API_KEY from Codex auth files', async () => {
@@ -165,11 +165,7 @@ describe('media-config OpenAI auth-file fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('codex-api-key');
-    expect(openaiProvider(masked)).toMatchObject({
-      configured: true,
-      source: 'codex-auth',
-      apiKeyTail: '',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('keeps stored provider config ahead of auth-file fallbacks', async () => {
@@ -196,16 +192,11 @@ describe('media-config OpenAI auth-file fallback', () => {
       apiKey: 'stored-openai-key',
       baseUrl: 'https://example.test/v1',
     });
-    expect(openaiProvider(masked)).toMatchObject({
-      configured: true,
-      source: 'stored',
-      apiKeyTail: '-key',
-      baseUrl: 'https://example.test/v1',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('resolves Nano Banana env and stored model overrides', async () => {
-    process.env.OD_NANOBANANA_API_KEY = 'env-nano-key';
+    vi.stubEnv('OD_NANOBANANA_API_KEY', 'env-nano-key');
     await writeStoredMediaConfig({
       providers: {
         nanobanana: {
@@ -218,47 +209,61 @@ describe('media-config OpenAI auth-file fallback', () => {
 
     const resolved = await resolveProviderConfig(projectRoot, 'nanobanana');
     const masked = await readMaskedConfig(projectRoot);
-    const provider = (masked.providers as Record<string, unknown>).nanobanana;
 
     expect(resolved).toEqual({
       apiKey: 'env-nano-key',
       baseUrl: TEST_NANOBANANA_BASE_URL,
       model: 'gemini-3.1-flash-image-preview-custom',
     });
-    expect(provider).toMatchObject({
-      configured: true,
-      source: 'env',
-      apiKeyTail: '-key',
-      baseUrl: TEST_NANOBANANA_BASE_URL,
-      model: 'gemini-3.1-flash-image-preview-custom',
-    });
-
-    delete process.env.OD_NANOBANANA_API_KEY;
+    expectNoMediaCredentials(masked);
   });
 
-  it('preserves a stored apiKey when writeConfig updates only non-secret fields', async () => {
+  it('preserves a stored Tavily key on a non-secret edit and exposes only its tail', async () => {
     await writeStoredMediaConfig({
       providers: {
-        openai: {
-          apiKey: 'stored-openai-key',
-          baseUrl: 'https://before.example/v1',
-        },
+        tavily: { apiKey: 'stored-tavily-key', baseUrl: 'https://before.example/v1' },
       },
     });
 
-    await writeConfig(projectRoot, {
+    const masked = await writeConfig(projectRoot, {
       providers: {
-        openai: {
-          preserveApiKey: true,
-          baseUrl: 'https://after.example/v1',
-        },
+        tavily: { preserveApiKey: true, baseUrl: 'https://after.example/v1' },
+        openai: { apiKey: 'legacy-key' },
+        nimi: { apiKey: 'unexpected-host-key' },
+        hyperframes: { apiKey: 'unexpected-local-key' },
       },
-      force: true,
     });
 
-    await expect(resolveProviderConfig(projectRoot, 'openai')).resolves.toEqual({
-      apiKey: 'stored-openai-key',
-      baseUrl: 'https://after.example/v1',
+    const stored = { apiKey: 'stored-tavily-key', baseUrl: 'https://after.example/v1' };
+    expect(JSON.parse(await readFile(path.join(projectRoot, '.od', 'media-config.json'), 'utf8')))
+      .toEqual({ providers: { tavily: stored } });
+    await expect(resolveProviderConfig(projectRoot, 'tavily')).resolves.toEqual(stored);
+    expect(masked).toEqual({
+      providers: {
+        tavily: { configured: true, source: 'stored', apiKeyTail: '-key', baseUrl: stored.baseUrl },
+      },
+      aliases: { effective: {}, env: {}, stored: {} },
+    });
+  });
+
+  it('refuses to wipe saved Tavily settings with an unsupported provider update', async () => {
+    const tavily = { apiKey: 'saved-tavily-key', baseUrl: 'https://search.example.test' };
+    await writeStoredMediaConfig({ providers: { tavily } });
+
+    await expect(writeConfig(projectRoot, {
+      providers: { openai: { apiKey: 'legacy-key' } },
+    })).rejects.toMatchObject({ status: 409 });
+    await expect(resolveProviderConfig(projectRoot, 'tavily')).resolves.toEqual(tavily);
+  });
+
+  it('prefers Tavily environment credentials without exposing their value or tail', async () => {
+    vi.stubEnv('TAVILY_API_KEY', 'external-search-token');
+    vi.stubEnv('OD_TAVILY_API_KEY', 'override-search-1234');
+    await expect(resolveProviderConfig(projectRoot, 'tavily')).resolves.toEqual({
+      apiKey: 'override-search-1234', baseUrl: '',
+    });
+    expect((await readMaskedConfig(projectRoot)).providers).toEqual({
+      tavily: { configured: true, source: 'env', apiKeyTail: '', baseUrl: '' },
     });
   });
 
@@ -423,7 +428,7 @@ describe('media-config OpenAI auth-file fallback', () => {
 
       await writeConfig(projectRoot, {
         providers: {
-          openai: {
+          tavily: {
             apiKey: 'fresh-write-key',
             baseUrl: 'https://fresh.test/v1',
           },
@@ -437,7 +442,7 @@ describe('media-config OpenAI auth-file fallback', () => {
       );
       expect(JSON.parse(onDisk)).toEqual({
         providers: {
-          openai: {
+          tavily: {
             apiKey: 'fresh-write-key',
             baseUrl: 'https://fresh.test/v1',
           },
@@ -445,7 +450,7 @@ describe('media-config OpenAI auth-file fallback', () => {
       });
 
       // And resolveProviderConfig reads it back correctly.
-      const resolved = await resolveProviderConfig(projectRoot, 'openai');
+      const resolved = await resolveProviderConfig(projectRoot, 'tavily');
       expect(resolved).toEqual({
         apiKey: 'fresh-write-key',
         baseUrl: 'https://fresh.test/v1',
@@ -610,10 +615,6 @@ describe('media-config Grok / xAI OAuth fallback', () => {
     await writeFile(file, JSON.stringify(data), 'utf8');
   }
 
-  function grokProvider(masked: { providers: unknown }) {
-    return (masked.providers as Record<string, unknown>).grok;
-  }
-
   it('uses OD-native xai-tokens.json when one is stored', async () => {
     await writeOdXaiTokens({
       accessToken: 'od-bearer-1',
@@ -624,11 +625,7 @@ describe('media-config Grok / xAI OAuth fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('od-bearer-1');
-    expect(grokProvider(masked)).toMatchObject({
-      configured: true,
-      source: 'oauth-xai-stored',
-      apiKeyTail: '',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('borrows the Hermes-side xai-oauth token when OD has no native creds', async () => {
@@ -644,10 +641,7 @@ describe('media-config Grok / xAI OAuth fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('hermes-xai-bearer');
-    expect(grokProvider(masked)).toMatchObject({
-      configured: true,
-      source: 'oauth-hermes-xai',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('prefers OD-native xai-tokens over Hermes borrowing', async () => {
@@ -678,10 +672,7 @@ describe('media-config Grok / xAI OAuth fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('env-xai-key');
-    expect(grokProvider(masked)).toMatchObject({
-      configured: true,
-      source: 'env',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('keeps stored provider key ahead of OAuth fallbacks', async () => {
@@ -704,10 +695,7 @@ describe('media-config Grok / xAI OAuth fallback', () => {
     const masked = await readMaskedConfig(projectRoot);
 
     expect(resolved.apiKey).toBe('');
-    expect(grokProvider(masked)).toMatchObject({
-      configured: false,
-      source: 'unset',
-    });
+    expectNoMediaCredentials(masked);
   });
 
   it('skips an OD-native token within the expiry skew when no refresh_token is stored', async () => {
@@ -899,7 +887,7 @@ describe('media-config model alias resolution (issue #1277)', () => {
     });
     await writeConfig(projectRoot, {
       providers: {
-        openai: { apiKey: 'sk-key', baseUrl: '' },
+        tavily: { apiKey: 'test-search-key', baseUrl: '' },
       },
     });
     const onDisk = JSON.parse(
@@ -908,7 +896,7 @@ describe('media-config model alias resolution (issue #1277)', () => {
         'utf8',
       ),
     );
-    expect(onDisk.providers.openai).toMatchObject({ apiKey: 'sk-key' });
+    expect(onDisk.providers).toEqual({ tavily: { apiKey: 'test-search-key', baseUrl: '' } });
     expect(onDisk.aliases).toEqual({
       'doubao-seedream-3-0-t2i-250415': 'doubao-seedream-5-0',
     });
@@ -920,30 +908,16 @@ describe('media-config model alias resolution (issue #1277)', () => {
 
 describe('seedProviderIfMissing', () => {
   let projectRoot: string;
-  const SENSEAUDIO_ENV_KEYS = ['OD_SENSEAUDIO_API_KEY', 'SENSEAUDIO_API_KEY'];
-  const originalEnv = Object.fromEntries(
-    SENSEAUDIO_ENV_KEYS.map((key) => [key, process.env[key]]),
-  );
   const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
   const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     projectRoot = await mkdtemp(path.join(tmpdir(), 'od-media-seed-'));
-    for (const key of SENSEAUDIO_ENV_KEYS) {
-      delete process.env[key];
-    }
     delete process.env.OD_MEDIA_CONFIG_DIR;
     delete process.env.OD_DATA_DIR;
   });
 
   afterEach(async () => {
-    for (const key of SENSEAUDIO_ENV_KEYS) {
-      if (originalEnv[key] == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = originalEnv[key];
-      }
-    }
     if (originalMediaConfigDir == null) {
       delete process.env.OD_MEDIA_CONFIG_DIR;
     } else {
@@ -970,17 +944,17 @@ describe('seedProviderIfMissing', () => {
   }
 
   it('writes a fresh entry when the slot is empty', async () => {
-    const wrote = await seedProviderIfMissing(projectRoot, 'senseaudio', {
-      apiKey: 'sa-test-key',
-      baseUrl: 'https://api.senseaudio.cn',
+    const wrote = await seedProviderIfMissing(projectRoot, 'tavily', {
+      apiKey: 'tv-test-key',
+      baseUrl: 'https://search.example.test',
     });
     expect(wrote).toBe(true);
     const stored = await readStoredJson();
     expect(stored).toEqual({
       providers: {
-        senseaudio: {
-          apiKey: 'sa-test-key',
-          baseUrl: 'https://api.senseaudio.cn',
+        tavily: {
+          apiKey: 'tv-test-key',
+          baseUrl: 'https://search.example.test',
         },
       },
     });
@@ -989,16 +963,16 @@ describe('seedProviderIfMissing', () => {
   it('no-ops and preserves the stored key when one is already configured', async () => {
     await writeStored({
       providers: {
-        senseaudio: { apiKey: 'pre-existing-key', baseUrl: 'https://existing.example' },
+        tavily: { apiKey: 'pre-existing-key', baseUrl: 'https://existing.example' },
       },
     });
-    const wrote = await seedProviderIfMissing(projectRoot, 'senseaudio', {
+    const wrote = await seedProviderIfMissing(projectRoot, 'tavily', {
       apiKey: 'newer-byok-key',
-      baseUrl: 'https://api.senseaudio.cn',
+      baseUrl: 'https://search.example.test',
     });
     expect(wrote).toBe(false);
     const stored = (await readStoredJson()) as { providers: Record<string, unknown> };
-    expect(stored.providers.senseaudio).toEqual({
+    expect(stored.providers.tavily).toEqual({
       apiKey: 'pre-existing-key',
       baseUrl: 'https://existing.example',
     });
@@ -1012,8 +986,8 @@ describe('seedProviderIfMissing', () => {
       },
       aliases: { 'doubao-seedream-3-0-t2i-250415': 'doubao-seedream-5-0' },
     });
-    const wrote = await seedProviderIfMissing(projectRoot, 'senseaudio', {
-      apiKey: 'sa-new',
+    const wrote = await seedProviderIfMissing(projectRoot, 'tavily', {
+      apiKey: 'tv-new',
     });
     expect(wrote).toBe(true);
     const stored = (await readStoredJson()) as {
@@ -1028,48 +1002,52 @@ describe('seedProviderIfMissing', () => {
       apiKey: 'ark-key',
       baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     });
-    expect(stored.providers.senseaudio).toEqual({ apiKey: 'sa-new' });
+    expect(stored.providers.tavily).toEqual({ apiKey: 'tv-new' });
+    expect((await readMaskedConfig(projectRoot)).providers).toEqual({
+      tavily: { configured: true, source: 'stored', apiKeyTail: '-new', baseUrl: '' },
+    });
     expect(stored.aliases).toEqual({
       'doubao-seedream-3-0-t2i-250415': 'doubao-seedream-5-0',
     });
   });
 
   it('no-ops when an env var resolves a key for the provider', async () => {
-    process.env.OD_SENSEAUDIO_API_KEY = 'env-key';
-    const wrote = await seedProviderIfMissing(projectRoot, 'senseaudio', {
-      apiKey: 'sa-byok-key',
-      baseUrl: 'https://api.senseaudio.cn',
+    vi.stubEnv('OD_TAVILY_API_KEY', 'env-key');
+    const wrote = await seedProviderIfMissing(projectRoot, 'tavily', {
+      apiKey: 'tv-byok-key',
+      baseUrl: 'https://search.example.test',
     });
     expect(wrote).toBe(false);
-    await expect(readStoredJson()).rejects.toThrow();
+    await expect(readStoredJson()).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('no-ops on empty apiKey', async () => {
-    const wrote = await seedProviderIfMissing(projectRoot, 'senseaudio', {
+    const wrote = await seedProviderIfMissing(projectRoot, 'tavily', {
       apiKey: '',
-      baseUrl: 'https://api.senseaudio.cn',
+      baseUrl: 'https://search.example.test',
     });
     expect(wrote).toBe(false);
-    await expect(readStoredJson()).rejects.toThrow();
+    await expect(readStoredJson()).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('no-ops for unknown provider ids', async () => {
-    const wrote = await seedProviderIfMissing(projectRoot, 'not-a-provider', {
-      apiKey: 'whatever',
-    });
-    expect(wrote).toBe(false);
-    await expect(readStoredJson()).rejects.toThrow();
-  });
+  it.each(['not-a-provider', 'senseaudio', 'openai', 'nimi', 'hyperframes'])(
+    'does not seed unsupported provider %s',
+    async (provider) => {
+      const wrote = await seedProviderIfMissing(projectRoot, provider, { apiKey: 'test-only' });
+      expect(wrote).toBe(false);
+      await expect(readStoredJson()).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 
   it('resolves the seeded key through resolveProviderConfig', async () => {
-    await seedProviderIfMissing(projectRoot, 'senseaudio', {
-      apiKey: 'sa-final',
-      baseUrl: 'https://api.senseaudio.cn',
+    await seedProviderIfMissing(projectRoot, 'tavily', {
+      apiKey: 'tv-final',
+      baseUrl: 'https://search.example.test',
     });
-    const resolved = await resolveProviderConfig(projectRoot, 'senseaudio');
+    const resolved = await resolveProviderConfig(projectRoot, 'tavily');
     expect(resolved).toEqual({
-      apiKey: 'sa-final',
-      baseUrl: 'https://api.senseaudio.cn',
+      apiKey: 'tv-final',
+      baseUrl: 'https://search.example.test',
     });
   });
 });

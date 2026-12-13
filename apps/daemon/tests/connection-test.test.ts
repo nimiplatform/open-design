@@ -1,5 +1,5 @@
-// Coverage for the /api/test/connection route. Hits status mapping for each
-// provider protocol and uses fake CLI bins for deterministic agent outcomes.
+// The Nimi daemon does not expose the upstream connection routes. Exercise the
+// underlying protocol and agent services with isolated network and CLI fixtures.
 
 import * as http from 'node:http';
 import { promises as dnsPromises } from 'node:dns';
@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Socks5ProxyAgent } from 'undici';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolatedAgentPath, writeNodeAgent } from './helpers/node-agent.js';
 import { holdTestAgent, openCodeProbe, removeFakeAgent, waitForTestAgentExit } from './helpers/stalled-agent.js';
 import * as platform from '@open-design/platform';
 
@@ -38,14 +39,19 @@ import {
 import {
   applyAgentLaunchEnv,
   getAgentDef,
+  isKnownModel,
+  isKnownReasoningEffort,
+  isKnownServiceTier,
   resolveAgentLaunch,
+  sanitizeCustomModel,
   spawnEnvForAgent,
 } from '../src/agents.js';
 import { readAppConfig, writeAppConfig } from '../src/app-config.js';
 import { listProviderModels } from '../src/integrations/provider-models.js';
 import { readVelaCredentialRevision } from '../src/integrations/vela.js';
 import { startServer } from '../src/server.js';
-import { getRememberedLiveModels, rememberLiveModels } from '../src/runtimes/models.js';
+import { detectAgent } from '../src/runtimes/detection.js';
+import { getRememberedLiveModels, rememberLiveModels, resolveModelForServiceTier } from '../src/runtimes/models.js';
 import { amrModelLoadingCache } from '../src/runtimes/amr-model-cache.js';
 import { buildAmrModelCacheKey } from '../src/runtimes/amr-model-probe.js';
 
@@ -57,9 +63,6 @@ interface StartedServer {
   server: http.Server;
 }
 
-const realFetch = globalThis.fetch;
-let baseUrl: string;
-let server: http.Server;
 const FAKE_VELA_FIXTURE = path.resolve(process.cwd(), 'tests', 'fixtures', 'fake-vela.mjs');
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -76,12 +79,32 @@ function textResponse(body: string, init?: ResponseInit): Response {
   });
 }
 
-function passThroughOrUpstream(handler: (url: string, init?: FetchInit) => Response | Promise<Response>) {
-  return vi.fn((input: FetchInput, init?: FetchInit) => {
-    const url = String(input);
-    if (url.startsWith(baseUrl)) return realFetch(input, init);
-    return Promise.resolve(handler(url, init));
-  });
+function mockUpstream(handler: (url: string, init?: FetchInit) => Response | Promise<Response>) {
+  return vi.fn(async (input: FetchInput, init?: FetchInit) => handler(String(input), init));
+}
+
+function stubProviderDns() {
+  const lookup = vi.spyOn(dnsPromises, 'lookup').mockImplementation(
+    (async (hostname: string) => [{
+      address: hostname === 'rebind.example.test' ? '10.0.0.5' : '203.0.113.10',
+      family: 4,
+    }]) as unknown as typeof dnsPromises.lookup,
+  );
+  return () => { lookup.mockRestore(); };
+}
+
+function isolateAgentEnvironment() {
+  // No machine-installed CLI or binary override may win over a test fixture.
+  const home = process.env.OD_DATA_DIR!;
+  vi.stubEnv('OD_AGENT_HOME', home);
+  vi.stubEnv('PATH', isolatedAgentPath(home));
+  for (const key of [
+    'CODEX_BIN', 'CLAUDE_BIN', 'OPENCODE_BIN', 'CURSOR_AGENT_BIN',
+    'DEEPSEEK_BIN', 'KIMI_BIN', 'VELA_BIN',
+  ]) {
+    vi.stubEnv(key, undefined);
+  }
+  return () => { vi.unstubAllEnvs(); };
 }
 
 async function withFakeAgent<T>(
@@ -92,18 +115,7 @@ async function withFakeAgent<T>(
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-bin-'));
   const oldPath = process.env.PATH;
   try {
-    if (process.platform === 'win32') {
-      const runner = path.join(dir, `${binName}-test-runner.cjs`);
-      await fsp.writeFile(runner, script);
-      await fsp.writeFile(
-        path.join(dir, `${binName}.cmd`),
-        `@echo off\r\nnode "${runner}" %*\r\n`,
-      );
-    } else {
-      const bin = path.join(dir, binName);
-      await fsp.writeFile(bin, `#!/usr/bin/env node\n${script}`);
-      await fsp.chmod(bin, 0o755);
-    }
+    await writeNodeAgent(path.join(dir, binName), `#!/usr/bin/env node\n${script}`);
     process.env.PATH = `${dir}${path.delimiter}${oldPath ?? ''}`;
     return await run();
   } finally {
@@ -122,18 +134,7 @@ async function withOnlyFakeAgent<T>(
   const oldAgentHome = process.env.OD_AGENT_HOME;
   const oldClaudeBin = process.env.CLAUDE_BIN;
   try {
-    if (process.platform === 'win32') {
-      const runner = path.join(dir, `${binName}-test-runner.cjs`);
-      await fsp.writeFile(runner, script);
-      await fsp.writeFile(
-        path.join(dir, `${binName}.cmd`),
-        `@echo off\r\nnode "${runner}" %*\r\n`,
-      );
-    } else {
-      const bin = path.join(dir, binName);
-      await fsp.writeFile(bin, `#!/usr/bin/env node\n${script}`);
-      await fsp.chmod(bin, 0o755);
-    }
+    await writeNodeAgent(path.join(dir, binName), `#!/usr/bin/env node\n${script}`);
     process.env.PATH = dir;
     process.env.OD_AGENT_HOME = dir;
     delete process.env.CLAUDE_BIN;
@@ -193,23 +194,58 @@ async function waitForFile(file: string, timeoutMs = 5_000): Promise<void> {
   throw new Error(`Timed out waiting for ${file}`);
 }
 
-beforeAll(async () => {
-  const started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
-  baseUrl = started.url;
-  server = started.server;
-});
-
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   amrModelLoadingCache.resetForTests();
 });
 
-afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+describe('Nimi daemon connection routes', () => {
+  beforeEach(isolateAgentEnvironment);
+  beforeEach(stubProviderDns);
 
-describe('POST /api/provider/models', () => {
+  it('returns 404 for retired provider and agent probes without fetching or launching a CLI', async () => {
+    const localFetch = globalThis.fetch;
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const { url, server } = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    try {
+      const marker = path.join(process.env.OD_DATA_DIR!, 'unexpected-connection-probe');
+      await withFakeCodex(
+        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'launched');`,
+        async () => {
+          const provider = { protocol: 'openai', baseUrl: 'https://provider.example.test/v1', apiKey: 'sk-test' };
+          for (const [route, payload] of [
+            ['/api/provider/models', provider],
+            ['/api/test/connection', { mode: 'provider', ...provider, model: 'test-model' }],
+            ['/api/test/connection', { mode: 'provider', protocol: 'openai' }],
+            ['/api/test/connection', { mode: 'agent', agentId: 'codex' }],
+            ['/api/test/connection', { mode: 'agent', agentId: 'codex', model: '--not-a-model' }],
+            ['/api/test/connection', { mode: 'agent', agentId: 'codex', model: 'gpt-5', reasoning: 'totally-invalid-effort' }],
+            ['/api/test/connection', { mode: 'agent' }],
+          ] as const) {
+            const response = await localFetch(url + route, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            expect(response.status, route).toBe(404);
+          }
+        },
+      );
+      expect(upstream).not.toHaveBeenCalled();
+      await expect(fsp.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('listProviderModels', () => {
+  beforeEach(stubProviderDns);
+
   it('lists OpenAI-compatible models from /models', async () => {
-    const fetchMock = passThroughOrUpstream((url, init) => {
+    const fetchMock = mockUpstream((url, init) => {
       expect(url).toBe('https://api.openai.com/v1/models');
       expect((init?.headers as Record<string, string>).authorization).toBe(
         'Bearer sk-openai',
@@ -237,22 +273,11 @@ describe('POST /api/provider/models', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-openai',
-      }),
+    const body = await listProviderModels({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-openai',
     });
-
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      ok: boolean;
-      kind: string;
-      models?: Array<Record<string, unknown>>;
-    };
     expect(body).toMatchObject({
       ok: true,
       kind: 'success',
@@ -281,7 +306,7 @@ describe('POST /api/provider/models', () => {
   // (`embedding`, `rerank`, ...), so it was surfacing as a "loaded" chat model
   // in the picker and then 404ing the moment a user actually tested it.
   it('excludes the BGE embedding family from an OpenAI-compatible /models catalogue', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         data: [
           { id: 'deepseek-ai/DeepSeek-V3', object: 'model' },
@@ -292,31 +317,25 @@ describe('POST /api/provider/models', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'openai',
-        baseUrl: 'https://api.siliconflow.cn/v1',
-        apiKey: 'sk-siliconflow',
-      }),
+    const body = await listProviderModels({
+      protocol: 'openai',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      apiKey: 'sk-siliconflow',
     });
-
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toMatchObject({
+    expect(body).toMatchObject({
       ok: true,
       kind: 'success',
       models: [{ id: 'deepseek-ai/DeepSeek-V3', label: 'deepseek-ai/DeepSeek-V3' }],
     });
   });
 
-  it('routes provider model discovery through the live proxy dispatcher', async () => {
+  it('forwards the live proxy dispatcher to the provider model request', async () => {
     const proxySpy = vi.spyOn(platform, 'resolveSystemProxyEnv').mockReturnValue({
       HTTP_PROXY: 'http://proxy.example.test:8080',
       NODE_USE_ENV_PROXY: '1',
       NO_PROXY: 'localhost,127.0.0.1,[::1]',
     });
-    const fetchMock = passThroughOrUpstream((_url, init) => {
+    const fetchMock = mockUpstream((_url, init) => {
       expect(init?.dispatcher).toBeTruthy();
       return jsonResponse({
         data: [{ id: 'gpt-4o', object: 'model' }],
@@ -324,31 +343,29 @@ describe('POST /api/provider/models', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
+    const proxy = proxyDispatcherRequestInit();
     try {
-      const res = await realFetch(`${baseUrl}/api/provider/models`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          protocol: 'openai',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: 'sk-openai',
-        }),
+      const body = await listProviderModels({
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-openai',
+        requestInit: proxy.requestInit,
       });
 
-      expect(res.status).toBe(200);
-      await expect(res.json()).resolves.toMatchObject({
+      expect(body).toMatchObject({
         ok: true,
         kind: 'success',
         models: [{ id: 'gpt-4o', label: 'gpt-4o' }],
       });
       expect(proxySpy).toHaveBeenCalledWith();
     } finally {
+      await proxy.close();
       proxySpy.mockRestore();
     }
   });
 
   it('lists Anthropic models with display names and a high page limit', async () => {
-    const fetchMock = passThroughOrUpstream((url, init) => {
+    const fetchMock = mockUpstream((url, init) => {
       expect(url).toBe('https://api.anthropic.com/v1/models?limit=1000');
       expect((init?.headers as Record<string, string>)['x-api-key']).toBe(
         'sk-ant',
@@ -373,17 +390,12 @@ describe('POST /api/provider/models', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'anthropic',
-        baseUrl: 'https://api.anthropic.com',
-        apiKey: 'sk-ant',
-      }),
+    const body = await listProviderModels({
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant',
     });
-
-    await expect(res.json()).resolves.toMatchObject({
+    expect(body).toMatchObject({
       ok: true,
       models: [
         { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
@@ -393,7 +405,7 @@ describe('POST /api/provider/models', () => {
   });
 
   it('lists only Gemini models that support generateContent', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       expect(url).toBe(
         'https://generativelanguage.googleapis.com/v1beta/models?key=goog-key',
       );
@@ -420,17 +432,12 @@ describe('POST /api/provider/models', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'goog-key',
-      }),
+    const body = await listProviderModels({
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKey: 'goog-key',
     });
-
-    await expect(res.json()).resolves.toMatchObject({
+    expect(body).toMatchObject({
       ok: true,
       models: [
         { id: 'gemini-custom', label: 'Gemini Custom' },
@@ -440,7 +447,7 @@ describe('POST /api/provider/models', () => {
   });
 
   it('does not double-append v1beta when listing Gemini models', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       expect(url).toBe(
         'https://generativelanguage.googleapis.com/v1beta/models?key=goog-key',
       );
@@ -456,46 +463,31 @@ describe('POST /api/provider/models', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: 'goog-key',
-      }),
+    const body = await listProviderModels({
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'goog-key',
     });
-
-    await expect(res.json()).resolves.toMatchObject({
+    expect(body).toMatchObject({
       ok: true,
       models: [{ id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }],
     });
   });
 
   it('lets unsupported contract protocols return a classified provider-models result', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+    const fetchMock = mockUpstream(() => jsonResponse({}));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'ollama',
-        baseUrl: 'https://ollama.com',
-        apiKey: 'ollama-key',
-      }),
+    const body = await listProviderModels({
+      protocol: 'ollama',
+      baseUrl: 'https://ollama.com',
+      apiKey: 'ollama-key',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
     expect(body).toMatchObject({
       ok: false,
       kind: 'unsupported_protocol',
     });
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('maps upstream listing failures to categorized results and redacts keys', async () => {
@@ -525,19 +517,14 @@ describe('POST /api/provider/models', () => {
       const apiKey = `sk-secret-models-${status}`;
       vi.stubGlobal(
         'fetch',
-        passThroughOrUpstream(() => response(apiKey)),
+        mockUpstream(() => response(apiKey)),
       );
 
-      const res = await realFetch(`${baseUrl}/api/provider/models`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          protocol: 'openai',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey,
-        }),
+      const body = await listProviderModels({
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey,
       });
-      const body = (await res.json()) as Record<string, unknown>;
       expect(body).toMatchObject({ ok: false, kind, status });
       expect(String(body.detail)).not.toContain(apiKey);
       vi.unstubAllGlobals();
@@ -545,63 +532,31 @@ describe('POST /api/provider/models', () => {
   });
 
   it('rejects private-network base URLs without calling upstream fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+    const fetchMock = mockUpstream(() => jsonResponse({}));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'openai',
-        baseUrl: 'http://192.168.1.5:8080/v1',
-        apiKey: 'sk-good',
-      }),
+    const body = await listProviderModels({
+      protocol: 'openai',
+      baseUrl: 'http://192.168.1.5:8080/v1',
+      apiKey: 'sk-good',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body).toMatchObject({ ok: false, kind: 'forbidden' });
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // Regression for the DNS-bypass SSRF gap flagged on PR #1176: the route
-  // must resolve the hostname and reject when *any* resolved address is in
+  // Regression for the DNS-bypass SSRF gap flagged on PR #1176: resolve
+  // the hostname and reject when *any* resolved address is in
   // a blocked range, not just when the literal hostname is a private IP.
   it('rejects hostnames that resolve to a private IP without calling upstream fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+    const fetchMock = mockUpstream(() => jsonResponse({}));
     vi.stubGlobal('fetch', fetchMock);
-    const dnsSpy = vi
-      .spyOn(dnsPromises, 'lookup')
-      .mockImplementation((async (hostname: string) => {
-        if (hostname === 'rebind.example.test') {
-          return [{ address: '10.0.0.5', family: 4 }];
-        }
-        const err: NodeJS.ErrnoException = new Error('ENOTFOUND');
-        err.code = 'ENOTFOUND';
-        throw err;
-      }) as unknown as typeof dnsPromises.lookup);
-    try {
-      const res = await realFetch(`${baseUrl}/api/provider/models`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          protocol: 'openai',
-          baseUrl: 'https://rebind.example.test/v1',
-          apiKey: 'sk-good',
-        }),
-      });
-      const body = (await res.json()) as Record<string, unknown>;
-      expect(body).toMatchObject({ ok: false, kind: 'forbidden' });
-      expect(
-        fetchMock.mock.calls.some(
-          ([input]) => !String(input).startsWith(baseUrl),
-        ),
-      ).toBe(false);
-    } finally {
-      dnsSpy.mockRestore();
-    }
+    const body = await listProviderModels({
+      protocol: 'openai',
+      baseUrl: 'https://rebind.example.test/v1',
+      apiKey: 'sk-good',
+    });
+    expect(body).toMatchObject({ ok: false, kind: 'forbidden' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('lets an operator-allowlisted internal endpoint reach the upstream model fetch (#3225)', async () => {
@@ -609,21 +564,16 @@ describe('POST /api/provider/models', () => {
     // blocked". With the host opted in via OD_ALLOWED_INTERNAL_HOSTS, model
     // discovery must reach the internal gateway instead of returning forbidden.
     vi.stubEnv('OD_ALLOWED_INTERNAL_HOSTS', '10.0.0.5');
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({ data: [{ id: 'gpt-4o-internal' }] }),
     );
     vi.stubGlobal('fetch', fetchMock);
     try {
-      const res = await realFetch(`${baseUrl}/api/provider/models`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          protocol: 'openai',
-          baseUrl: 'http://10.0.0.5:11434/v1',
-          apiKey: 'sk-good',
-        }),
+      const body = await listProviderModels({
+        protocol: 'openai',
+        baseUrl: 'http://10.0.0.5:11434/v1',
+        apiKey: 'sk-good',
       });
-      const body = (await res.json()) as Record<string, unknown>;
       expect(body).not.toMatchObject({ kind: 'forbidden' });
       expect(
         fetchMock.mock.calls.some(([input]) =>
@@ -636,14 +586,6 @@ describe('POST /api/provider/models', () => {
   });
 
   it('reports timeout when model listing is aborted by the probe timer', async () => {
-    // The DNS-aware validator runs before the probe timer is installed; stub
-    // the resolver so the test doesn't race against real DNS while fake
-    // timers are active.
-    const dnsSpy = vi
-      .spyOn(dnsPromises, 'lookup')
-      .mockImplementation((async () => [
-        { address: '203.0.113.10', family: 4 },
-      ]) as unknown as typeof dnsPromises.lookup);
     vi.useFakeTimers();
     vi.stubGlobal(
       'fetch',
@@ -656,48 +598,39 @@ describe('POST /api/provider/models', () => {
       ),
     );
 
-    try {
-      const pending = listProviderModels({
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-timeout',
-      });
+    const pending = listProviderModels({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-timeout',
+    });
 
-      await vi.advanceTimersByTimeAsync(12_000);
-      await expect(pending).resolves.toMatchObject({
-        ok: false,
-        kind: 'timeout',
-      });
-    } finally {
-      dnsSpy.mockRestore();
-    }
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      kind: 'timeout',
+    });
   });
 });
 
-describe('POST /api/test/connection provider mode', () => {
+describe('testProviderConnection', () => {
+  beforeEach(stubProviderDns);
+
   it('reports success and returns the model sample for an Anthropic 200', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({
           content: [{ type: 'text', text: 'ok' }],
         }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'anthropic',
-        baseUrl: 'https://api.anthropic.com',
-        apiKey: 'sk-ant-test',
-        model: 'claude-sonnet-4-5',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant-test',
+      model: 'claude-sonnet-4-5',
     });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.kind).toBe('success');
     expect(body.model).toBe('claude-sonnet-4-5');
@@ -707,25 +640,19 @@ describe('POST /api/test/connection provider mode', () => {
   it('redacts submitted keys from success samples', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({
           content: [{ type: 'text', text: 'debug echo sk-success-secret' }],
         }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'anthropic',
-        baseUrl: 'https://api.anthropic.com',
-        apiKey: 'sk-success-secret',
-        model: 'claude-sonnet-4-5',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-success-secret',
+      model: 'claude-sonnet-4-5',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.sample).toBe('debug echo [REDACTED]');
     expect(body.sample).not.toContain('sk-success-secret');
@@ -734,23 +661,17 @@ describe('POST /api/test/connection provider mode', () => {
   it('maps a 401 to auth_failed', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({ error: { message: 'invalid x-api-key' } }, { status: 401 }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-bad',
-        model: 'gpt-4o',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-bad',
+      model: 'gpt-4o',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('auth_failed');
     expect(body.status).toBe(401);
@@ -759,7 +680,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('maps NVIDIA DEGRADED errors to actionable upstream detail', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream((url) => {
+      mockUpstream((url) => {
         expect(url).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
         return jsonResponse(
           { error: { message: 'DEGRADED function id=abc123' } },
@@ -768,18 +689,12 @@ describe('POST /api/test/connection provider mode', () => {
       }),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://integrate.api.nvidia.com/v1',
-        apiKey: 'nvapi-test',
-        model: 'minimaxai/minimax-m3',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://integrate.api.nvidia.com/v1',
+      apiKey: 'nvapi-test',
+      model: 'minimaxai/minimax-m3',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('upstream_unavailable');
     expect(body.status).toBe(400);
@@ -789,32 +704,20 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('does not add a duplicate version segment for versioned OpenAI-compatible subpaths', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
+    const fetchMock = mockUpstream((url) => {
       if (url.endsWith('/models')) {
-        return Promise.resolve(jsonResponse({ data: [{ id: 'm' }] }));
+        return jsonResponse({ data: [{ id: 'm' }] });
       }
-      return Promise.resolve(
-        jsonResponse({
-          choices: [{ message: { content: 'ok' } }],
-        }),
-      );
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.deepinfra.com/v1/openai',
-        apiKey: 'sk-good',
-        model: 'm',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.deepinfra.com/v1/openai',
+      apiKey: 'sk-good',
+      model: 'm',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.deepinfra.com/v1/openai/chat/completions',
@@ -823,20 +726,14 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('returns static AWS Bedrock model seeds without calling upstream fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
+    const fetchMock = mockUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'bedrock',
-        baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
-        apiKey: '',
-      }),
+    const body = await listProviderModels({
+      protocol: 'bedrock',
+      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+      apiKey: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
     expect(body).toMatchObject({
       ok: true,
       kind: 'success',
@@ -848,67 +745,43 @@ describe('POST /api/test/connection provider mode', () => {
         }),
       ]),
     );
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('rejects malformed AWS Bedrock model-list URLs before static seeds', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
+    const fetchMock = mockUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'bedrock',
-        baseUrl: 'not-a-url',
-        apiKey: '',
-      }),
+    const body = await listProviderModels({
+      protocol: 'bedrock',
+      baseUrl: 'not-a-url',
+      apiKey: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
     expect(body).toMatchObject({
       ok: false,
       kind: 'invalid_base_url',
     });
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('rejects forbidden AWS Bedrock model-list URLs before static seeds', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
+    const fetchMock = mockUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/provider/models`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        protocol: 'bedrock',
-        baseUrl: 'http://10.0.0.8:8080',
-        apiKey: '',
-      }),
+    const body = await listProviderModels({
+      protocol: 'bedrock',
+      baseUrl: 'http://10.0.0.8:8080',
+      apiKey: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
     expect(body).toMatchObject({
       ok: false,
       kind: 'forbidden',
     });
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('checks SenseAudio non-chat model availability without probing chat completions', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'https://api.senseaudio.cn/v1/models') {
         return jsonResponse({
           data: [
@@ -921,18 +794,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'senseaudio',
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sense-key',
-        model: 'senseaudio-image-2.0-260319',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'senseaudio',
+      baseUrl: 'https://api.senseaudio.cn',
+      apiKey: 'sense-key',
+      model: 'senseaudio-image-2.0-260319',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.kind).toBe('success');
     expect(body.detail).toContain('not chat-testable');
@@ -949,7 +816,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('returns not_found_model when a SenseAudio non-chat model is absent from /models', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream((url) => {
+      mockUpstream((url) => {
         expect(url).toBe('https://api.senseaudio.cn/v1/models');
         return jsonResponse({
           data: [{ id: 'senseaudio-image-1.0-260319' }],
@@ -957,25 +824,19 @@ describe('POST /api/test/connection provider mode', () => {
       }),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'senseaudio',
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sense-key',
-        model: 'senseaudio-image-2.0-260319',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'senseaudio',
+      baseUrl: 'https://api.senseaudio.cn',
+      apiKey: 'sense-key',
+      model: 'senseaudio-image-2.0-260319',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('not_found_model');
     expect(body.detail).toContain('not reported by SenseAudio /models');
   });
 
   it('keeps SenseAudio chat models on the chat completions smoke test', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'https://api.senseaudio.cn/v1/chat/completions') {
         return jsonResponse({
           choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
@@ -985,18 +846,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'senseaudio',
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sense-key',
-        model: 'doubao-1-5-pro-32k-250115',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'senseaudio',
+      baseUrl: 'https://api.senseaudio.cn',
+      apiKey: 'sense-key',
+      model: 'doubao-1-5-pro-32k-250115',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.senseaudio.cn/v1/chat/completions',
@@ -1005,55 +860,38 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('reports AWS Bedrock connection tests as unsupported without calling upstream fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
+    const fetchMock = mockUpstream(() => jsonResponse({ error: 'unexpected upstream call' }, { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'bedrock',
-        baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
-        apiKey: '',
-        model: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'bedrock',
+      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+      apiKey: '',
+      model: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
     expect(body).toMatchObject({
       ok: false,
       kind: 'unknown',
       model: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
     });
     expect(String(body.detail)).toContain('AWS Bedrock BYOK requires AWS credential signing');
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('maps a 404 to not_found_model', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({ error: { message: 'model not found' } }, { status: 404 }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-good',
-        model: 'gpt-does-not-exist',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-does-not-exist',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.kind).toBe('not_found_model');
     expect(body.status).toBe(404);
   });
@@ -1061,7 +899,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('maps OpenRouter no-endpoints 404 responses to not_found_model', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse(
           {
             error: {
@@ -1073,19 +911,12 @@ describe('POST /api/test/connection provider mode', () => {
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://openrouter.ai/api/v1',
-        apiKey: 'sk-or-test',
-        model: 'anthropic/claude-3.7-sonnet',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'sk-or-test',
+      model: 'anthropic/claude-3.7-sonnet',
     });
-    const body = (await res.json()) as Record<string, unknown>;
-
     expect(body).toMatchObject({
       ok: false,
       kind: 'not_found_model',
@@ -1100,21 +931,15 @@ describe('POST /api/test/connection provider mode', () => {
   it('maps an ambiguous 404 to invalid_base_url', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() => new Response('', { status: 404 })),
+      mockUpstream(() => new Response('', { status: 404 })),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://ark.cn-beijing.volces.com/api/v2',
-        apiKey: 'ark-key',
-        model: 'doubao-1-5-lite-32k-250115',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v2',
+      apiKey: 'ark-key',
+      model: 'doubao-1-5-lite-32k-250115',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('invalid_base_url');
     expect(body.status).toBe(404);
@@ -1124,46 +949,34 @@ describe('POST /api/test/connection provider mode', () => {
   it('maps a 429 to rate_limited', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({ error: { message: 'too many requests' } }, { status: 429 }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-good',
-        model: 'gpt-4o',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-4o',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.kind).toBe('rate_limited');
   });
 
   it('maps a 500 to upstream_unavailable', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({ error: { message: 'oops' } }, { status: 503 }),
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-good',
-        model: 'gpt-4o',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-4o',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.kind).toBe('upstream_unavailable');
     expect(body.status).toBe(503);
   });
@@ -1171,7 +984,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('does not treat a 200 response without assistant text as success', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({
           error: {
             message:
@@ -1181,18 +994,12 @@ describe('POST /api/test/connection provider mode', () => {
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'http://localhost:1234/v2',
-        apiKey: 'lm-studio',
-        model: 'google/gemma-4-e4b',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://localhost:1234/v2',
+      apiKey: 'lm-studio',
+      model: 'google/gemma-4-e4b',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('unknown');
     expect(body.status).toBe(200);
@@ -1202,7 +1009,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('does not treat model-error assistant text as provider success', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream(() =>
+      mockUpstream(() =>
         jsonResponse({
           output_text:
             "There's an issue with the selected model (abcde). It may not exist.",
@@ -1210,18 +1017,12 @@ describe('POST /api/test/connection provider mode', () => {
       ),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-good',
-        model: 'abcde',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-good',
+      model: 'abcde',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('not_found_model');
     expect(body.model).toBe('abcde');
@@ -1231,7 +1032,7 @@ describe('POST /api/test/connection provider mode', () => {
   it('treats a structured local reasoning completion with empty content as connected', async () => {
     vi.stubGlobal(
       'fetch',
-      passThroughOrUpstream((url) => {
+      mockUpstream((url) => {
         if (url === 'http://localhost:1234/v1/models') {
           return jsonResponse({
             data: [{ id: 'google/gemma-4-e4b', object: 'model' }],
@@ -1256,18 +1057,12 @@ describe('POST /api/test/connection provider mode', () => {
       }),
     );
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'http://localhost:1234/v1',
-        apiKey: 'lm-studio',
-        model: 'google/gemma-4-e4b',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://localhost:1234/v1',
+      apiKey: 'lm-studio',
+      model: 'google/gemma-4-e4b',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.kind).toBe('success');
     expect(body.model).toBe('google/gemma-4-e4b');
@@ -1275,7 +1070,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('rejects an unloaded local OpenAI-compatible model before completion', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'http://localhost:1234/v1/models') {
         return jsonResponse({
           data: [{ id: 'google/gemma-4-e4b', object: 'model' }],
@@ -1287,18 +1082,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'http://localhost:1234/v1',
-        apiKey: 'lm-studio',
-        model: 'helo',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://localhost:1234/v1',
+      apiKey: 'lm-studio',
+      model: 'helo',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('not_found_model');
     expect(body.model).toBe('helo');
@@ -1311,70 +1100,36 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('reports forbidden for an internal-IP base URL without calling fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+    const fetchMock = mockUpstream(() => jsonResponse({}));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'http://192.168.1.5:8080/v1',
-        apiKey: 'sk-good',
-        model: 'gpt-4o',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://192.168.1.5:8080/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-4o',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('forbidden');
     // Internal-IP guard fires before any outbound fetch.
-    expect(
-      fetchMock.mock.calls.some(
-        ([input]) => !String(input).startsWith(baseUrl),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   // Regression for the DNS-bypass SSRF gap flagged on PR #1176: provider
   // mode must run the same resolved-IP check as the proxy/finalize paths
   // so a public hostname pointing at a private address can't be fetched.
   it('reports forbidden for hostnames that resolve to a private IP without calling fetch', async () => {
-    const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+    const fetchMock = mockUpstream(() => jsonResponse({}));
     vi.stubGlobal('fetch', fetchMock);
-    const dnsSpy = vi
-      .spyOn(dnsPromises, 'lookup')
-      .mockImplementation((async (hostname: string) => {
-        if (hostname === 'rebind.example.test') {
-          return [{ address: '10.0.0.5', family: 4 }];
-        }
-        const err: NodeJS.ErrnoException = new Error('ENOTFOUND');
-        err.code = 'ENOTFOUND';
-        throw err;
-      }) as unknown as typeof dnsPromises.lookup);
-    try {
-      const res = await realFetch(`${baseUrl}/api/test/connection`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'provider',
-          protocol: 'openai',
-          baseUrl: 'https://rebind.example.test/v1',
-          apiKey: 'sk-good',
-          model: 'gpt-4o',
-        }),
-      });
-      const body = (await res.json()) as Record<string, unknown>;
-      expect(body.ok).toBe(false);
-      expect(body.kind).toBe('forbidden');
-      expect(
-        fetchMock.mock.calls.some(
-          ([input]) => !String(input).startsWith(baseUrl),
-        ),
-      ).toBe(false);
-    } finally {
-      dnsSpy.mockRestore();
-    }
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://rebind.example.test/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-4o',
+    });
+    expect(body.ok).toBe(false);
+    expect(body.kind).toBe('forbidden');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('allows IPv6 loopback base URLs for local OpenAI-compatible providers', async () => {
@@ -1382,7 +1137,7 @@ describe('POST /api/test/connection provider mode', () => {
       'http://[::1]:1234/v1',
       'http://[::ffff:127.0.0.1]:1234/v1',
     ]) {
-      const fetchMock = passThroughOrUpstream((url) => {
+      const fetchMock = mockUpstream((url) => {
         if (url.endsWith('/models')) {
           return jsonResponse({
             data: [{ id: 'local-model', object: 'model' }],
@@ -1394,18 +1149,12 @@ describe('POST /api/test/connection provider mode', () => {
       });
       vi.stubGlobal('fetch', fetchMock);
 
-      const res = await realFetch(`${baseUrl}/api/test/connection`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'provider',
-          protocol: 'openai',
-          baseUrl: loopbackBaseUrl,
-          apiKey: 'lm-studio',
-          model: 'local-model',
-        }),
+      const body = await testProviderConnection({
+        protocol: 'openai',
+        baseUrl: loopbackBaseUrl,
+        apiKey: 'lm-studio',
+        model: 'local-model',
       });
-      const body = (await res.json()) as Record<string, unknown>;
       expect(body.ok).toBe(true);
       expect(body.kind).toBe('success');
       vi.unstubAllGlobals();
@@ -1418,58 +1167,40 @@ describe('POST /api/test/connection provider mode', () => {
       'http://[fe80::1]:1234/v1',
       'http://[::ffff:192.168.1.5]:1234/v1',
     ]) {
-      const fetchMock = passThroughOrUpstream(() => jsonResponse({}));
+      const fetchMock = mockUpstream(() => jsonResponse({}));
       vi.stubGlobal('fetch', fetchMock);
 
-      const res = await realFetch(`${baseUrl}/api/test/connection`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'provider',
-          protocol: 'openai',
-          baseUrl: blockedBaseUrl,
-          apiKey: 'sk-good',
-          model: 'gpt-4o',
-        }),
+      const body = await testProviderConnection({
+        protocol: 'openai',
+        baseUrl: blockedBaseUrl,
+        apiKey: 'sk-good',
+        model: 'gpt-4o',
       });
-      const body = (await res.json()) as Record<string, unknown>;
       expect(body.ok).toBe(false);
       expect(body.kind).toBe('forbidden');
-      expect(
-        fetchMock.mock.calls.some(
-          ([input]) => !String(input).startsWith(baseUrl),
-        ),
-      ).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
       vi.unstubAllGlobals();
     }
   });
 
   it('routes Azure tests to the deployments endpoint with api-key auth', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         choices: [{ message: { role: 'assistant', content: 'ok' } }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-azure.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'deployment-1',
-        apiVersion: '2024-10-21',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-azure.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'deployment-1',
+      apiVersion: '2024-10-21',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.sample).toBe('ok');
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     const [upstreamUrl, upstreamInit] = upstream!;
     expect(String(upstreamUrl)).toBe(
@@ -1481,7 +1212,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('retries Azure OpenAI-compatible v1 alias connection tests with max_completion_tokens when max_tokens is rejected', async () => {
-    const fetchMock = passThroughOrUpstream((_url, init) => {
+    const fetchMock = mockUpstream((_url, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if ('max_tokens' in body) {
         return jsonResponse({
@@ -1499,23 +1230,15 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'prod',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'prod',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstreamCalls = fetchMock.mock.calls.filter(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstreamCalls = fetchMock.mock.calls;
     expect(upstreamCalls).toHaveLength(2);
     const firstBody = JSON.parse(String(upstreamCalls[0]![1]?.body));
     const secondBody = JSON.parse(String(upstreamCalls[1]![1]?.body));
@@ -1536,7 +1259,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('retries Azure-hosted OpenAI protocol alias connection tests when max_tokens is rejected', async () => {
-    const fetchMock = passThroughOrUpstream((url, init) => {
+    const fetchMock = mockUpstream((url, init) => {
       if (url.endsWith('/models')) {
         return jsonResponse({
           data: [{ id: 'gpt-chat-latest', object: 'model' }],
@@ -1559,19 +1282,13 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'gpt-chat-latest',
-      }),
+    const responseBody = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'gpt-chat-latest',
     });
 
-    const responseBody = (await res.json()) as Record<string, unknown>;
     expect(responseBody.ok).toBe(true);
     const chatCalls = fetchMock.mock.calls.filter(
       ([input]) => String(input).endsWith('/chat/completions'),
@@ -1593,7 +1310,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('retries Azure deployment-mode connection tests with max_completion_tokens when max_tokens is rejected', async () => {
-    const fetchMock = passThroughOrUpstream((_url, init) => {
+    const fetchMock = mockUpstream((_url, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if ('max_tokens' in body) {
         return jsonResponse({
@@ -1611,23 +1328,15 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-azure.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'prod',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-azure.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'prod',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstreamCalls = fetchMock.mock.calls.filter(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstreamCalls = fetchMock.mock.calls;
     expect(upstreamCalls).toHaveLength(2);
     const firstBody = JSON.parse(String(upstreamCalls[0]![1]?.body));
     const secondBody = JSON.parse(String(upstreamCalls[1]![1]?.body));
@@ -1720,27 +1429,19 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('uses max_output_tokens for native OpenAI connection tests', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({ output_text: 'ok' }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-good',
-        model: 'gpt-4o',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-good',
+      model: 'gpt-4o',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     expect(String(upstream?.[0])).toBe('https://api.openai.com/v1/responses');
     const [, upstreamInit] = upstream!;
@@ -1758,7 +1459,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('keeps max_tokens for DeepSeek-style OpenAI-compatible connection tests', async () => {
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'https://api.deepseek.com/v1/models') {
         return jsonResponse({
           data: [{ id: 'deepseek-chat', object: 'model' }],
@@ -1770,18 +1471,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.deepseek.com',
-        apiKey: 'deepseek-key',
-        model: 'deepseek-chat',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'deepseek-key',
+      model: 'deepseek-chat',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     const upstream = fetchMock.mock.calls.find(
       ([input]) => String(input) === 'https://api.deepseek.com/v1/chat/completions',
@@ -1806,7 +1501,7 @@ describe('POST /api/test/connection provider mode', () => {
       model: 'kimi-k2.7-code',
     })).toBe('@ai-sdk/openai-compatible');
 
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'https://api.moonshot.cn/v1/models') {
         return jsonResponse({
           data: [{ id: 'kimi-k2.7-code', object: 'model' }],
@@ -1818,18 +1513,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.moonshot.cn/v1',
-        apiKey: 'moonshot-key',
-        model: 'kimi-k2.7-code',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      apiKey: 'moonshot-key',
+      model: 'kimi-k2.7-code',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     const upstream = fetchMock.mock.calls.find(
       ([input]) => String(input) === 'https://api.moonshot.cn/v1/chat/completions',
@@ -1845,7 +1534,7 @@ describe('POST /api/test/connection provider mode', () => {
       model: 'gpt-5.5',
     })).toBe('@ai-sdk/openai');
 
-    const fetchMock = passThroughOrUpstream((url) => {
+    const fetchMock = mockUpstream((url) => {
       if (url === 'https://api.openai.com/v1/models') {
         return jsonResponse({
           data: [{ id: 'gpt-5.5', object: 'model' }],
@@ -1855,18 +1544,12 @@ describe('POST /api/test/connection provider mode', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'openai',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'openai-key',
-        model: 'gpt-5.5',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'openai-key',
+      model: 'gpt-5.5',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     const upstream = fetchMock.mock.calls.find(
       ([input]) => String(input) === 'https://api.openai.com/v1/responses',
@@ -1875,30 +1558,22 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('keeps max_tokens for Azure gpt-4o connection tests on the default deployment path', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         choices: [{ message: { role: 'assistant', content: 'ok' } }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-azure.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'gpt-4o',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-azure.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'gpt-4o',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     const [, upstreamInit] = upstream!;
     expect(JSON.parse(String(upstreamInit?.body))).toMatchObject({
@@ -1912,30 +1587,22 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('keeps the default Azure api-version in connection tests when the field is blank', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         choices: [{ message: { role: 'assistant', content: 'ok' } }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-azure.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'deployment-1',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-azure.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'deployment-1',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     const [upstreamUrl] = upstream!;
     expect(String(upstreamUrl)).toBe(
@@ -1944,30 +1611,22 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('omits Azure api-version in connection tests for OpenAI-compatible v1 paths when blank', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         choices: [{ message: { role: 'assistant', content: 'ok' } }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl: 'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'deployment-1',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'deployment-1',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     const [upstreamUrl, upstreamInit] = upstream!;
     expect(String(upstreamUrl)).toBe(
@@ -1979,31 +1638,23 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('removes copied Azure api-version query params in connection tests for OpenAI-compatible v1 paths when blank', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         choices: [{ message: { role: 'assistant', content: 'ok' } }],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'azure',
-        baseUrl:
-          'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1?api-version=2024-10-21',
-        apiKey: 'azure-key',
-        model: 'deployment-1',
-        apiVersion: '',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl:
+        'https://my-resource.services.ai.azure.com/api/projects/project/openai/v1?api-version=2024-10-21',
+      apiKey: 'azure-key',
+      model: 'deployment-1',
+      apiVersion: '',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(upstream).toBeDefined();
     const [upstreamUrl] = upstream!;
     expect(String(upstreamUrl)).toBe(
@@ -2012,7 +1663,7 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('uses the non-streaming Gemini endpoint and extracts text from candidates', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         candidates: [
           { content: { parts: [{ text: 'ok' }] } },
@@ -2021,48 +1672,37 @@ describe('POST /api/test/connection provider mode', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'goog-key',
-        model: 'gemini-2.0-flash',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKey: 'goog-key',
+      model: 'gemini-2.0-flash',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.sample).toBe('ok');
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(String(upstream![0])).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
     );
   });
 
   it('reports a helpful base URL error when Google Gemini is tested against Anthropic', async () => {
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'google',
-        baseUrl: 'https://api.anthropic.com',
-        apiKey: 'goog-key',
-        model: 'gemini-2.0-flash',
-      }),
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const body = await testProviderConnection({
+      protocol: 'google',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'goog-key',
+      model: 'gemini-2.0-flash',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('invalid_base_url');
     expect(String(body.detail ?? '')).toContain('generativelanguage.googleapis.com');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('maps Google API key failures on HTTP 400 to auth_failed', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse(
         {
           error: {
@@ -2076,24 +1716,18 @@ describe('POST /api/test/connection provider mode', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'AQ.TestKeyForUnitTests01234567890123456789012',
-        model: 'gemini-2.0-flash',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKey: 'AQ.TestKeyForUnitTests01234567890123456789012',
+      model: 'gemini-2.0-flash',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('auth_failed');
   });
 
   it('normalizes Gemini model ids and base URLs in the provider smoke test', async () => {
-    const fetchMock = passThroughOrUpstream(() =>
+    const fetchMock = mockUpstream(() =>
       jsonResponse({
         candidates: [
           { content: { parts: [{ text: 'ok' }] } },
@@ -2102,35 +1736,18 @@ describe('POST /api/test/connection provider mode', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'provider',
-        protocol: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: 'goog-key',
-        model: 'models/gemini-2.0-flash',
-      }),
+    const body = await testProviderConnection({
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'goog-key',
+      model: 'models/gemini-2.0-flash',
     });
-    const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.sample).toBe('ok');
-    const upstream = fetchMock.mock.calls.find(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstream = fetchMock.mock.calls[0];
     expect(String(upstream![0])).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
     );
-  });
-
-  it('rejects malformed bodies with HTTP 400 (not the test envelope)', async () => {
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'provider', protocol: 'openai' }),
-    });
-    expect(res.status).toBe(400);
   });
 
   it('cancels provider probes when the caller aborts', async () => {
@@ -2280,6 +1897,8 @@ describe('POST /api/test/connection provider mode', () => {
   });
 
   it('reports malformed proxy env without leaking the connection-test timer', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
     const originalHttpProxy = process.env.HTTP_PROXY;
     const originalHttpsProxy = process.env.HTTPS_PROXY;
     const originalAllProxy = process.env.ALL_PROXY;
@@ -2297,6 +1916,7 @@ describe('POST /api/test/connection provider mode', () => {
         ok: false,
         kind: 'unknown',
       });
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       if (originalHttpProxy === undefined) delete process.env.HTTP_PROXY;
       else process.env.HTTP_PROXY = originalHttpProxy;
@@ -2465,7 +2085,9 @@ describe('POST /api/test/connection provider mode', () => {
   });
 });
 
-describe('POST /api/test/connection agent mode', () => {
+describe('testAgentConnection', () => {
+  beforeEach(isolateAgentEnvironment);
+
   it('uses the AMR profile-scoped remembered model during connection tests when no explicit model is selected', async () => {
     rememberLiveModels('amr', [{ id: 'local-scoped-model', label: 'local-scoped-model' }], 'local');
 
@@ -2741,13 +2363,8 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 setImmediate(() => process.exit(0));
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'codex' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'codex' });
+        expect(body).toMatchObject({
           ok: true,
           kind: 'success',
           agentName: 'Codex CLI',
@@ -2757,21 +2374,31 @@ setImmediate(() => process.exit(0));
     );
   });
 
-  it('keeps service tier overrides when connection tests omit model but settings has one', async () => {
+  it.each([
+    { source: 'settings', configuredModel: 'gpt-5.5' },
+    { source: 'live catalog', configuredModel: undefined },
+  ])('forwards the priority service tier with a model resolved from $source', async ({ configuredModel }) => {
     if (!process.env.OD_DATA_DIR) {
       throw new Error('OD_DATA_DIR is required for service tier settings tests');
     }
     const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-service-tier-'));
     const argvFile = path.join(markerDir, 'argv.json');
     const previousConfig = await readAppConfig(process.env.OD_DATA_DIR);
+    const previousModels = getRememberedLiveModels('codex');
     try {
       await writeAppConfig(process.env.OD_DATA_DIR, {
-        agentModels: { codex: { model: 'gpt-5.5' } },
+        agentModels: configuredModel ? { codex: { model: configuredModel } } : null,
       });
+      const config = await readAppConfig(process.env.OD_DATA_DIR);
+      expect(config.agentModels?.codex?.model).toBe(configuredModel);
       await withFakeCodex(
         `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('codex-cli 9.9.9');
+  process.exit(0);
+}
 if (args[0] === 'debug' && args[1] === 'models') {
   console.log(JSON.stringify([{ id: 'gpt-5.5', name: 'gpt-5.5', service_tiers: [{ id: 'priority', label: 'Fast' }] }]));
   process.exit(0);
@@ -2785,17 +2412,19 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 setImmediate(() => process.exit(0));
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              serviceTier: 'priority',
-            }),
+          const def = getAgentDef('codex')!;
+          const detected = await detectAgent(def);
+          expect(detected.modelsSource).toBe('live');
+          rememberLiveModels('codex', detected.models);
+          const model = resolveModelForServiceTier(def, config.agentModels?.codex?.model, 'priority');
+          expect(model).toBe('gpt-5.5');
+          expect(isKnownServiceTier(def, model, 'priority')).toBe(true);
+          const body = await testAgentConnection({
+            agentId: 'codex',
+            model: model!,
+            serviceTier: 'priority',
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Codex CLI',
@@ -2809,64 +2438,7 @@ setImmediate(() => process.exit(0));
         },
       );
     } finally {
-      await fsp.rm(markerDir, { recursive: true, force: true });
-      await writeAppConfig(process.env.OD_DATA_DIR, {
-        agentModels: previousConfig.agentModels ?? null,
-      });
-    }
-  });
-
-  it('keeps service tier overrides when connection tests omit model and settings has none', async () => {
-    if (!process.env.OD_DATA_DIR) {
-      throw new Error('OD_DATA_DIR is required for service tier settings tests');
-    }
-    const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-service-tier-'));
-    const argvFile = path.join(markerDir, 'argv.json');
-    const previousConfig = await readAppConfig(process.env.OD_DATA_DIR);
-    try {
-      await writeAppConfig(process.env.OD_DATA_DIR, { agentModels: null });
-      await withFakeCodex(
-        `
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-if (args[0] === 'debug' && args[1] === 'models') {
-  console.log(JSON.stringify([{ id: 'gpt-5.5', name: 'gpt-5.5', service_tiers: [{ id: 'priority', label: 'Fast' }] }]));
-  process.exit(0);
-}
-if (args[0] === 'login' && args[1] === 'status') {
-  console.log('Logged in');
-  process.exit(0);
-}
-fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));
-console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
-setImmediate(() => process.exit(0));
-`,
-        async () => {
-          await realFetch(`${baseUrl}/api/agents`);
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              serviceTier: 'priority',
-            }),
-          });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
-            ok: true,
-            kind: 'success',
-            agentName: 'Codex CLI',
-            model: 'gpt-5.5',
-          });
-
-          const args = JSON.parse(await fsp.readFile(argvFile, 'utf8')) as string[];
-          expect(args).toContain('--model');
-          expect(args).toContain('gpt-5.5');
-          expect(args).toContain('service_tier="priority"');
-        },
-      );
-    } finally {
+      rememberLiveModels('codex', previousModels);
       await fsp.rm(markerDir, { recursive: true, force: true });
       await writeAppConfig(process.env.OD_DATA_DIR, {
         agentModels: previousConfig.agentModels ?? null,
@@ -2895,27 +2467,21 @@ setImmediate(() => process.exit(0));
           // Settings -> Local CLI -> Advanced is an explicit low-level CLI
           // env override. API keys configured there are passed to the child,
           // while unrelated env keys remain filtered by app-config allowlists.
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              agentCliEnv: {
-                codex: {
-                  CODEX_HOME: codexHome,
-                  OPENAI_BASE_URL: 'https://proxy.example.com/v1',
-                  CODEX_API_KEY: 'codex-key',
-                  OD_CONNECTION_TEST_SHOULD_NOT_PASS: 'leaked',
-                },
-                claude: {
-                  CLAUDE_CONFIG_DIR: path.join(markerDir, 'claude'),
-                },
+          const body = await testAgentConnection({
+            agentId: 'codex',
+            agentCliEnv: {
+              codex: {
+                CODEX_HOME: codexHome,
+                OPENAI_BASE_URL: 'https://proxy.example.com/v1',
+                CODEX_API_KEY: 'codex-key',
+                OD_CONNECTION_TEST_SHOULD_NOT_PASS: 'leaked',
               },
-            }),
+              claude: {
+                CLAUDE_CONFIG_DIR: path.join(markerDir, 'claude'),
+              },
+            },
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Codex CLI',
@@ -2958,21 +2524,15 @@ setImmediate(() => process.exit(0));
         async () => {
           // These keys come from the process environment, not OpenDesign
           // BYOK/agentCliEnv. Preserve them so local CLI API-key auth works.
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              agentCliEnv: {
-                codex: {
-                  CODEX_HOME: codexHome,
-                },
+          const body = await testAgentConnection({
+            agentId: 'codex',
+            agentCliEnv: {
+              codex: {
+                CODEX_HOME: codexHome,
               },
-            }),
+            },
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Codex CLI',
@@ -3015,22 +2575,16 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 setImmediate(() => process.exit(0));
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              agentCliEnv: {
-                codex: {
-                  OPENAI_API_KEY: 'sk-configured-openai',
-                  CODEX_API_KEY: 'sk-configured-codex',
-                },
+          const body = await testAgentConnection({
+            agentId: 'codex',
+            agentCliEnv: {
+              codex: {
+                OPENAI_API_KEY: 'sk-configured-openai',
+                CODEX_API_KEY: 'sk-configured-codex',
               },
-            }),
+            },
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Codex CLI',
@@ -3090,22 +2644,16 @@ process.stdin.on('end', () => {
 });
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'claude',
-              agentCliEnv: {
-                claude: {
-                  ANTHROPIC_API_KEY: 'sk-configured',
-                  ANTHROPIC_AUTH_TOKEN: 'sk-configured-token',
-                },
+          const body = await testAgentConnection({
+            agentId: 'claude',
+            agentCliEnv: {
+              claude: {
+                ANTHROPIC_API_KEY: 'sk-configured',
+                ANTHROPIC_AUTH_TOKEN: 'sk-configured-token',
               },
-            }),
+            },
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Claude Code',
@@ -3180,13 +2728,8 @@ setTimeout(() => {
 }, 700);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'codex' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'codex' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'agent_spawn_failed',
           agentName: 'Codex CLI',
@@ -3203,12 +2746,8 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: ' model not found' } }));
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'codex', model: 'missing-model' }),
-        });
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'codex', model: 'missing-model' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'not_found_model',
           model: 'missing-model',
@@ -3619,17 +3158,11 @@ process.stdin.on('end', () => {
     await withFakeCodex(
       `console.log(JSON.stringify({ type: 'error', message: "The 'dddd' model is not supported when using Codex with a ChatGPT account." }));`,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            mode: 'agent',
-            agentId: 'codex',
-            model: 'dddd',
-          }),
+        const body = await testAgentConnection({
+          agentId: 'codex',
+          model: 'dddd',
         });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        expect(body).toMatchObject({
           ok: false,
           kind: 'not_found_model',
           model: 'dddd',
@@ -3642,15 +3175,11 @@ process.stdin.on('end', () => {
 
   it('uses CODEX_BIN overrides when testing agent connections', async () => {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-bin-'));
-    const oldPath = process.env.PATH;
     try {
-      const bin = path.join(dir, 'codex-next');
-      await fsp.writeFile(
-        bin,
+      const bin = await writeNodeAgent(
+        path.join(dir, 'codex-next'),
         `#!/usr/bin/env node\nconsole.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));\n`,
       );
-      await fsp.chmod(bin, 0o755);
-      process.env.PATH = oldPath ?? '';
 
       const result = await testAgentConnection({
         agentId: 'codex',
@@ -3671,7 +3200,6 @@ process.stdin.on('end', () => {
       });
       expect(result.detail).toContain(`This test used the configured Codex path: ${bin}.`);
     } finally {
-      process.env.PATH = oldPath;
       await fsp.rm(dir, { recursive: true, force: true });
     }
   });
@@ -3717,12 +3245,10 @@ process.stdin.on('end', () => {
       async () => {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-fallback-'));
         try {
-          const bin = path.join(dir, 'codex-bad');
-          await fsp.writeFile(
-            bin,
+          const bin = await writeNodeAgent(
+            path.join(dir, 'codex-bad'),
             `#!/usr/bin/env node\nconsole.error('macOS blocked this Codex binary');\nprocess.exit(1);\n`,
           );
-          await fsp.chmod(bin, 0o755);
 
           const result = await testAgentConnection({
             agentId: 'codex',
@@ -3743,6 +3269,7 @@ process.stdin.on('end', () => {
             detectedExecutablePath: expect.any(String),
             usedExecutablePath: expect.any(String),
           });
+          expect(result.diagnostics?.binaryPath).toBe(result.detectedExecutablePath);
           expect(result.detail).toContain(`Configured Codex path failed: ${bin}.`);
           expect(result.detail).toContain('This test succeeded with the PATH Codex CLI at');
           expect(result.detail).toContain('Update CODEX_BIN or clear the custom path');
@@ -3753,18 +3280,23 @@ process.stdin.on('end', () => {
     );
   });
 
-  it('falls back to PATH Codex when a configured shim spawns ENOENT', async () => {
+  it('falls back to PATH Codex when the configured shim has a missing interpreter', async () => {
     await withFakeCodex(
       `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));\n`,
       async () => {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-codex-stale-shim-'));
         try {
-          const bin = path.join(dir, 'codex-stale-shim');
+          // POSIX reports ENOENT at spawn. Windows starts cmd.exe, then fails
+          // when the shim attempts to launch its missing target.
+          const win = process.platform === 'win32';
+          const bin = path.join(dir, win ? 'codex-stale-shim.cmd' : 'codex-stale-shim');
           await fsp.writeFile(
             bin,
-            '#!/definitely/missing/node\nconsole.log("never runs");\n',
+            win
+              ? '@echo off\r\n"%~dp0missing-node.exe" %*\r\n'
+              : '#!/definitely/missing/node\nconsole.log("never runs");\n',
+            { mode: 0o755 },
           );
-          await fsp.chmod(bin, 0o755);
 
           const result = await testAgentConnection({
             agentId: 'codex',
@@ -3785,6 +3317,7 @@ process.stdin.on('end', () => {
             detectedExecutablePath: expect.any(String),
             usedExecutablePath: expect.any(String),
           });
+          expect(result.diagnostics?.binaryPath).toBe(result.detectedExecutablePath);
           expect(result.detail).toContain(`Configured Codex path failed: ${bin}.`);
           expect(result.detail).toContain('This test succeeded with the PATH Codex CLI at');
         } finally {
@@ -3806,13 +3339,8 @@ console.log(JSON.stringify({ type: 'error', error: { data: { message: 'OpenCode 
 setTimeout(() => process.exit(0), 50);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'opencode' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'opencode' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'agent_spawn_failed',
           agentName: 'OpenCode',
@@ -3841,13 +3369,8 @@ console.error('incompatible opencode args');
 process.exit(1);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'opencode' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'opencode' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'agent_spawn_failed',
           agentName: 'OpenCode',
@@ -3869,13 +3392,7 @@ console.error('missing required environment variable OPENAI_API_KEY');
 process.exit(1);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'opencode' }),
-        });
-        expect(res.status).toBe(200);
-        const body = await res.json() as { detail?: string };
+        const body = await testAgentConnection({ agentId: 'opencode' });
         expect(body).toMatchObject({
           ok: false,
           kind: 'agent_spawn_failed',
@@ -3915,17 +3432,11 @@ process.stdin.on('end', () => {
 });
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'opencode',
-              model: 'github-copilot/gpt-4o',
-            }),
+          const body = await testAgentConnection({
+            agentId: 'opencode',
+            model: 'github-copilot/gpt-4o',
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'OpenCode',
@@ -3959,7 +3470,6 @@ process.stdin.on('end', () => {
 
   it('does not reuse another OpenCode binary variant catalog for an OPENCODE_BIN connection test', async () => {
     const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-opencode-variant-scope-'));
-    const bin = path.join(markerDir, 'opencode-other');
     const argvFile = path.join(markerDir, 'argv.json');
     const previousModels = getRememberedLiveModels('opencode');
     rememberLiveModels('opencode', [{
@@ -3968,8 +3478,8 @@ process.stdin.on('end', () => {
       reasoningOptions: [{ id: 'high', label: 'high' }],
     }]);
     try {
-      await fsp.writeFile(
-        bin,
+      const bin = await writeNodeAgent(
+        path.join(markerDir, 'opencode-other'),
         `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -3978,8 +3488,6 @@ process.stdin.resume();
 process.stdin.on('end', () => console.log(JSON.stringify({ type: 'text', part: { text: 'ok' } })));
 `,
       );
-      await fsp.chmod(bin, 0o755);
-
       const result = await testAgentConnection({
         agentId: 'opencode',
         model: 'openai/gpt-5.6-sol',
@@ -4084,17 +3592,11 @@ if (args.length !== 1 || args[0] !== 'acp') {
 console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: 'ok' } } } }));
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'kimi',
-              model: 'moonshot-v1-32k',
-            }),
+          const body = await testAgentConnection({
+            agentId: 'kimi',
+            model: 'moonshot-v1-32k',
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'Kimi CLI',
@@ -4218,13 +3720,8 @@ if (args[0] === 'models') {
 console.log(JSON.stringify({ type: 'text', part: { text: 'ok' } }));
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode: 'agent', agentId: 'opencode' }),
-          });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          const body = await testAgentConnection({ agentId: 'opencode' });
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             agentName: 'OpenCode',
@@ -4258,13 +3755,8 @@ console.error('smoke prompt should not run when status reports missing auth');
 process.exit(1);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'cursor-agent' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'cursor-agent' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'agent_auth_required',
           agentName: 'Cursor Agent',
@@ -4294,13 +3786,8 @@ console.error('smoke prompt should not run when status reports missing auth');
 process.exit(1);
 `,
       async () => {
-        const res = await realFetch(`${baseUrl}/api/test/connection`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'agent', agentId: 'cursor-agent' }),
-        });
-        expect(res.status).toBe(200);
-        await expect(res.json()).resolves.toMatchObject({
+        const body = await testAgentConnection({ agentId: 'cursor-agent' });
+        expect(body).toMatchObject({
           ok: false,
           kind: 'agent_auth_required',
           agentName: 'Cursor Agent',
@@ -4397,45 +3884,18 @@ process.exit(1);
     );
   });
 
-  it('rejects invalid custom model ids before spawning an agent', async () => {
-    const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-argv-'));
-    const argvFile = path.join(markerDir, 'argv.json');
-    try {
-      await withFakeCodex(
-        `
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));
-console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
-`,
-        async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              model: '--not-a-model',
-              reasoning: 'totally-invalid-effort',
-            }),
-          });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
-            ok: false,
-            kind: 'invalid_model_id',
-            model: '--not-a-model',
-            agentName: 'Codex CLI',
-          });
-
-          await expect(fsp.access(argvFile)).rejects.toThrow();
-        },
-      );
-    } finally {
-      await fsp.rm(markerDir, { recursive: true, force: true });
-    }
+  it('rejects invalid custom model ids in the model validator', () => {
+    expect(isKnownModel(getAgentDef('codex')!, '--not-a-model')).toBe(false);
+    expect(sanitizeCustomModel('--not-a-model')).toBeNull();
   });
 
-  it('drops invalid agent reasoning options before spawning an agent', async () => {
+  it('rejects invalid reasoning options in the Codex model validator', () => {
+    const def = getAgentDef('codex')!;
+    expect(isKnownReasoningEffort(def, 'gpt-5', 'totally-invalid-effort')).toBe(false);
+    expect(isKnownReasoningEffort(def, 'gpt-5', 'high')).toBe(true);
+  });
+
+  it('omits reasoning flags when the agent probe has no reasoning option', async () => {
     const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'od-conn-test-argv-'));
     const argvFile = path.join(markerDir, 'argv.json');
     try {
@@ -4447,18 +3907,11 @@ fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));
 console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
 `,
         async () => {
-          const res = await realFetch(`${baseUrl}/api/test/connection`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              mode: 'agent',
-              agentId: 'codex',
-              model: 'gpt-5',
-              reasoning: 'totally-invalid-effort',
-            }),
+          const body = await testAgentConnection({
+            agentId: 'codex',
+            model: 'gpt-5',
           });
-          expect(res.status).toBe(200);
-          await expect(res.json()).resolves.toMatchObject({
+          expect(body).toMatchObject({
             ok: true,
             kind: 'success',
             model: 'gpt-5',
@@ -4549,25 +4002,10 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
   }, 10_000);
 
   it('reports agent_not_installed for an unknown agent id', async () => {
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'agent', agentId: 'this-agent-does-not-exist' }),
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = await testAgentConnection({ agentId: 'this-agent-does-not-exist' });
     expect(body.ok).toBe(false);
     expect(body.kind).toBe('agent_not_installed');
     expect(body.model).toBe('default');
-  });
-
-  it('rejects requests missing agentId with HTTP 400', async () => {
-    const res = await realFetch(`${baseUrl}/api/test/connection`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'agent' }),
-    });
-    expect(res.status).toBe(400);
   });
 
   // Regression coverage for #2248: the daemon must return structured

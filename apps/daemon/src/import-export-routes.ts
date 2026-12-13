@@ -2144,7 +2144,7 @@ export function registerFinalizeRoutes(app: Express, ctx: RegisterFinalizeRoutes
       // TIMEOUT code in the contracts ApiErrorCode union).
       const errName =
         err && typeof err === 'object' && 'name' in err ? (err as { name?: unknown }).name : '';
-      if (errName === 'AbortError') {
+      if (errName === 'AbortError' || errName === 'TimeoutError') {
         return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'finalize timed out');
       }
 

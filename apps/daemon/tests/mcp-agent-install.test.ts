@@ -1,3 +1,4 @@
+import { normalize } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -78,7 +79,7 @@ describe('JSON-config agents', () => {
   it('cursor merges a stdio entry under mcpServers', () => {
     const plan = planAgentInstall('cursor', SPEC, ctx());
     if (plan.kind !== 'json') throw new Error('expected json');
-    expect(plan.configPath).toBe('/home/u/.cursor/mcp.json');
+    expect(plan.configPath).toBe(normalize('/home/u/.cursor/mcp.json'));
     expect(plan.keyPath).toEqual(['mcpServers']);
     expect(plan.entry).toEqual({
       command: SPEC.command,
@@ -110,7 +111,7 @@ describe('JSON-config agents', () => {
   it('kiro merges a stdio entry into the user MCP settings file', () => {
     const plan = planAgentInstall('kiro', SPEC, ctx());
     if (plan.kind !== 'json') throw new Error('expected json');
-    expect(plan.configPath).toBe('/home/u/.kiro/settings/mcp.json');
+    expect(plan.configPath).toBe(normalize('/home/u/.kiro/settings/mcp.json'));
     expect(plan.keyPath).toEqual(['mcpServers']);
     expect(plan.serverKey).toBe('open-design');
     expect(plan.entry).toEqual({
@@ -123,7 +124,7 @@ describe('JSON-config agents', () => {
   it('raven plans a stdio entry under tools.mcpServers', () => {
     const plan = planAgentInstall('raven', SPEC, ctx());
     if (plan.kind !== 'json') throw new Error('expected json');
-    expect(plan.configPath).toBe('/home/u/.raven/config.json');
+    expect(plan.configPath).toBe(normalize('/home/u/.raven/config.json'));
     expect(plan.keyPath).toEqual(['tools', 'mcpServers']);
     expect(plan.serverKey).toBe('open-design');
     expect(plan.entry).toEqual({
@@ -173,15 +174,15 @@ describe('JSON-config agents', () => {
     const mac = planAgentInstall('cline', SPEC, ctx('darwin'));
     const linux = planAgentInstall('cline', SPEC, ctx('linux'));
     if (mac.kind !== 'json' || linux.kind !== 'json') throw new Error('expected json');
-    expect(mac.configPath).toContain('Library/Application Support/Code/User');
-    expect(linux.configPath).toContain('.config/Code/User');
+    expect(mac.configPath).toContain(normalize('Library/Application Support/Code/User'));
+    expect(linux.configPath).toContain(normalize('.config/Code/User'));
     expect(mac.configPath).toContain('saoudrizwan.claude-dev');
   });
 
   it('claude-desktop on macOS writes to Library/Application Support/Claude', () => {
     const plan = planAgentInstall('claude-desktop', SPEC, ctx('darwin'));
     if (plan.kind !== 'json') throw new Error('expected json');
-    expect(plan.configPath).toBe('/home/u/Library/Application Support/Claude/claude_desktop_config.json');
+    expect(plan.configPath).toBe(normalize('/home/u/Library/Application Support/Claude/claude_desktop_config.json'));
     expect(plan.keyPath).toEqual(['mcpServers']);
     expect(plan.serverKey).toBe('open-design');
     expect(plan.entry).toEqual({

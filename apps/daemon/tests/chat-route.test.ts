@@ -687,8 +687,8 @@ process.stdin.on('end', () => {
         const allowedCwd = [...cwdAliases].find(
           (cwd) =>
             externalDirectory[cwd] === 'allow' &&
-            externalDirectory[`${cwd}/*`] === 'allow' &&
-            externalDirectory[`${cwd}/**`] === 'allow',
+            externalDirectory[join(cwd, '*')] === 'allow' &&
+            externalDirectory[join(cwd, '**')] === 'allow',
         );
         expect(allowedCwd).toBeTruthy();
       },
@@ -764,7 +764,7 @@ process.stdin.on('end', () => {
           const expectedRoots = [parsed.tmpdir, ...(process.platform === 'win32' ? [] : ['/tmp'])];
           for (const root of expectedRoots) {
             expect(externalDirectory[root]).toBe('allow');
-            expect(externalDirectory[`${root}/**`]).toBe('allow');
+            expect(externalDirectory[join(root, '**')]).toBe('allow');
           }
         },
       );
@@ -846,7 +846,7 @@ process.stdin.on('end', () => {
         const allowedRoot = [...roots].find(
           (root) =>
             externalDirectory[root] === 'allow' &&
-            externalDirectory[`${root}/**`] === 'allow',
+            externalDirectory[join(root, '**')] === 'allow',
         );
 
         expect(allowedRoot).toBeTruthy();
@@ -3153,6 +3153,12 @@ process.exit(1);
         const deepseek = getAgentDef('deepseek');
         expect(deepseek).toBeDefined();
         const originalBudget = deepseek?.maxPromptArgBytes;
+        const originalBuildArgs = deepseek?.buildArgs;
+        if (process.platform === 'win32' && deepseek && originalBuildArgs) {
+          // Keep this auth fixture below the Windows command-line limit.
+          // The full composed prompt is exercised by the prompt-budget suite.
+          deepseek.buildArgs = (_prompt, ...args) => originalBuildArgs('hello', ...args);
+        }
         if (deepseek) deepseek.maxPromptArgBytes = 200_000;
         try {
           const createResponse = await fetch(`${baseUrl}/api/runs`, {
@@ -3183,6 +3189,7 @@ process.exit(1);
           expect(statusBody.status).toBe('failed');
         } finally {
           if (deepseek) {
+            if (originalBuildArgs) deepseek.buildArgs = originalBuildArgs;
             if (originalBudget === undefined) {
               delete deepseek.maxPromptArgBytes;
             } else {

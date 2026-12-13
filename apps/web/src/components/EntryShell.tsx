@@ -2085,6 +2085,12 @@ export function EntryShell({
   if (registrationInvite) return registrationInvite;
 
   if (view === 'onboarding') {
+    const canReturnHome = config.agentId === 'nimi'
+      && !workspaceContextState.loading
+      && !workspaceContextState.identityChangePending
+      && workspaceContextState.failure !== 'unavailable'
+      && !requiresAmrReauthentication(amrSessionState, workspaceContextState.failure)
+      && (!workspaceContext || workspaceContext.workspaceType === 'personal');
     return (
       <div className="entry-shell entry-shell--no-header entry-shell--onboarding">
         <main className="entry-onboarding-modal" aria-label={t('settings.welcomeTitle')}>
@@ -2105,6 +2111,14 @@ export function EntryShell({
             onConfigPersist={onConfigPersist}
             onRefreshAgents={onRefreshAgents}
             onAmrLoginStatusChange={onAmrLoginStatusChange}
+            onReturnHome={canReturnHome ? () => {
+              // Leaving optional collaboration sign-in must not complete it or
+              // restore a previous project from the sign-in return route.
+              setInviteSignInRequest(null);
+              clearOnboardingSessionId();
+              refreshWorkspaceSurfacesAfterOnboarding();
+              navigate({ kind: 'home', view: 'home' }, { replace: true });
+            } : undefined}
             onFinish={finishOnboarding}
           />
         </main>
@@ -2583,6 +2597,7 @@ function OnboardingView({
   onConfigPersist,
   onRefreshAgents,
   onAmrLoginStatusChange,
+  onReturnHome,
   onFinish,
 }: {
   autoCloudSignInRequested?: boolean;
@@ -2604,6 +2619,7 @@ function OnboardingView({
   onConfigPersist: (cfg: AppConfig) => Promise<void> | void;
   onRefreshAgents: () => Promise<AgentInfo[]> | AgentInfo[];
   onAmrLoginStatusChange?: (status: VelaLoginStatus | null) => void;
+  onReturnHome?: () => void;
   onFinish: () => void;
 }) {
   const t = useT();
@@ -3252,7 +3268,8 @@ function OnboardingView({
   function continueAfterCloudSignIn(): void {
     if (passiveReauthCompletedRef.current) return;
     passiveReauthCompletedRef.current = true;
-    if (config.onboardingCompleted === true && hasRestorableModelSourceConfig) {
+    // Collaboration sign-in must leave a Nimi workspace on its own runtime.
+    if (config.agentId === 'nimi' || (config.onboardingCompleted === true && hasRestorableModelSourceConfig)) {
       clearOnboardingSessionId();
       onFinish();
       return;
@@ -4141,9 +4158,19 @@ function OnboardingView({
                 >
                   {t('settings.amrCancelSignIn')}
                 </button>
+              ) : onReturnHome && amrStatusResolved && amrStatus?.sessionState !== 'reauth_required' ? (
+                <Button
+                  variant="subtle"
+                  className={onboardingWelcomeStyles.cancel}
+                  disabled={amrLoginCancelPending}
+                  onClick={onReturnHome}
+                >
+                  <Icon name="home" size={16} />
+                  {t('entry.navHome')}
+                </Button>
               ) : null}
             </div>
-            {cloudBusy ? null : (
+            {cloudBusy || config.agentId === 'nimi' ? null : (
               <div className={onboardingWelcomeStyles.belowAction}>
                 <div
                   className={onboardingWelcomeStyles.belowLayer}

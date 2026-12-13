@@ -1,6 +1,8 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -68,7 +70,7 @@ describe('OPEND-2566 duplicate answer after an upstream reconnect', () => {
       await new Promise<void>((resolve) => started?.server.close(() => resolve()));
     }
     started = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
+    if (binDir) await removeFakeAgent(binDir);
     binDir = null;
     restoreEnv(originalEnv);
   });
@@ -137,7 +139,7 @@ describe('OPEND-2566 duplicate answer after an upstream reconnect', () => {
 async function writeReconnectingClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const conclusion = ${JSON.stringify(CONCLUSION)};
@@ -182,7 +184,8 @@ if (attempts === 0) {
       event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } }
     });
   }
-  setTimeout(() => process.exit(0), 60000);
+  ${holdTestAgent}
+setTimeout(() => process.exit(0), 60000);
 } else {
   setTimeout(() => {
     emit({ type: 'system', subtype: 'init', model: 'claude-reconnect-dup-resumed' });
@@ -197,9 +200,7 @@ if (attempts === 0) {
     setTimeout(() => process.exit(0), 20);
   }, 100);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 function countOccurrences(haystack: string, needle: string): number {

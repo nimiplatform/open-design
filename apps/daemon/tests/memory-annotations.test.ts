@@ -1,6 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { distillAnnotationsToMemory } from '../src/memory-llm.js';
 import {
@@ -11,24 +11,16 @@ import {
   memoryEvents,
 } from '../src/memory.js';
 import { __resetExtractionsForTests } from '../src/memory-extractions.js';
+import { useMemoryHost } from './helpers/memory-host.js';
 
 const dataDir = path.join(
   process.env.OD_DATA_DIR ?? process.cwd(),
   'memory-annotations-test',
 );
-const originalFetch = globalThis.fetch;
+const generate = useMemoryHost();
 
-// Helper: stub the OpenAI chat-completions response the distiller's provider
-// path will hit (the extraction override below routes through callOpenAI).
-function mockOpenAiEntries(entries: unknown[]): void {
-  globalThis.fetch = vi.fn(async () =>
-    new Response(
-      JSON.stringify({
-        choices: [{ message: { content: JSON.stringify({ entries }) } }],
-      }),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    ),
-  ) as typeof fetch;
+function mockEntries(entries: unknown[]) {
+  generate.mockResolvedValue(JSON.stringify({ entries }));
 }
 
 describe('annotation → memory distillation', () => {
@@ -39,17 +31,11 @@ describe('annotation → memory distillation', () => {
       // Chat auto-extraction defaults OFF product-wide; these specs cover
       // the distillation mechanics themselves, so opt in explicitly.
       chatExtractionEnabled: true,
-      extraction: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini' },
     });
   });
 
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
-
   it('auto-keeps feedback + rule memory from preview comments, no manual Keep', async () => {
-    mockOpenAiEntries([
+    mockEntries([
       {
         type: 'rule',
         name: 'Primary buttons use brand green',
@@ -109,26 +95,25 @@ describe('annotation → memory distillation', () => {
     expect(extract).toMatchObject({ source: 'annotation', count: 2 });
 
     // The model saw the distiller system prompt and the user's comment.
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const [, init] = fetchMock.mock.calls[0]!;
-    const body = JSON.parse(String((init as RequestInit)?.body));
-    expect(body.messages[0].content).toContain('memory distiller');
-    expect(body.messages[1].content).toContain('主按钮应该用品牌绿');
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('memory distiller'),
+      expect.stringContaining('主按钮应该用品牌绿'),
+      expect.any(AbortSignal),
+    );
   });
 
   it('skips annotations that carry no comment (no provider call)', async () => {
-    mockOpenAiEntries([]);
     const written = await distillAnnotationsToMemory(
       dataDir,
       { annotations: [{ comment: '', label: 'A card', selectionKind: 'element' }] },
       { projectRoot: process.cwd() },
     );
     expect(written).toEqual([]);
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it('drops non-feedback/rule candidates the model returns from a critique', async () => {
-    mockOpenAiEntries([
+    mockEntries([
       {
         type: 'project',
         name: 'Redesign sprint',

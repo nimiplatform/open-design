@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { execFile } from 'node:child_process';
-import { chmod, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,15 +91,15 @@ test('[P0] scoped billing carries CLI evidence through real daemon HTTP and reje
     const address = authority.address();
     if (!address || typeof address === 'string') throw new Error('fixture port missing');
     const authorityUrl = `http://127.0.0.1:${address.port}`;
-    const velaBin = join(suite.scratchDir, 'vela-fixture');
-    await writeFile(velaBin, `#!/usr/bin/env node
+    const script = join(suite.scratchDir, 'vela-fixture');
+    await writeFile(script, `#!/usr/bin/env node
 const url = new URL('/cli', ${JSON.stringify(authorityUrl)});
 url.searchParams.set('args', JSON.stringify(process.argv.slice(2)));
 fetch(url).then(r => r.json()).then(r => {
   process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.code;
 }).catch(e => { process.stderr.write(String(e)); process.exitCode = 1; });
 `);
-    await chmod(velaBin, 0o755);
+    const velaBin = await makeNodeFixtureExecutable(script);
     try {
       await suite.with.toolsDev(async ({ webUrl, runtime }) => {
         async function read(scopeIndex = 0, modelId = 'model-covered') {

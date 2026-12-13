@@ -6,7 +6,33 @@ import { SettingsDialog } from '../../src/components/SettingsDialog';
 import { DEFAULT_CONFIG } from '../../src/state/config';
 import type { AgentInfo, AppConfig } from '../../src/types';
 
-describe('SettingsDialog media providers', () => {
+// Match AnalyticsProvider's stable track callback. The unmounted fallback
+// changes identity on every render, which itself schedules an autosave.
+vi.mock('../../src/analytics/provider', () => {
+  const analytics = { track: vi.fn(), newRequestId: () => 'test-media' };
+  return { useAnalytics: () => analytics };
+});
+
+it('opens General without reloading, displaying or saving legacy media credentials in Nimi', () => {
+  const reload = vi.fn();
+  const persist = vi.fn();
+  const view = renderDialog({
+    ...DEFAULT_CONFIG,
+    mediaProviders: {
+      openai: { apiKey: '', apiKeyConfigured: true, apiKeyTail: '1234', baseUrl: '' },
+    },
+  }, { onReloadMediaProviders: reload, onPersist: persist });
+  expect(view.container.querySelector('.settings-general-section')).toBeTruthy();
+  expect(screen.queryByLabelText('OpenAI API key')).toBeNull();
+  expect(view.container.textContent).not.toContain('1234');
+  view.unmount();
+  expect(reload).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
+});
+
+// The original editor is not available with Nimi-managed media. Config
+// merging and key preservation remain covered separately in state/config.
+describe.skipIf(DEFAULT_CONFIG.agentId === 'nimi')('SettingsDialog media providers', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();

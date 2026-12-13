@@ -8,7 +8,8 @@ import {
 } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mockMediaAdapterModels } from './adapter-fixture.js';
 
 import { closeDatabase } from '../../src/db.js';
 import { startServer } from '../../src/server.js';
@@ -45,9 +46,13 @@ describe('media generation analytics', () => {
     ingestion = null;
     closeDatabase();
     restoreEnv(originalEnv);
+    vi.unstubAllEnvs();
   });
 
-  it('reports one consent-gated final event for retried success and failure without private payloads', async () => {
+  it('rejects a saved direct model and reports one consent-gated result per isolated adapter request', async () => {
+    for (const key of ['OD_MEDIA_CONFIG_DIR', 'OD_CUSTOM_IMAGE_API_KEY', 'CUSTOM_IMAGE_API_KEY', 'OD_MEDIA_MODEL_ALIASES']) {
+      vi.stubEnv(key, undefined);
+    }
     const captured: PostHogEvent[] = [];
     const ingestionStarted = await listen((req, res) => {
       const chunks: Buffer[] = [];
@@ -129,6 +134,16 @@ describe('media generation analytics', () => {
     });
     expect(projectResponse.status).toBe(200);
 
+    // The public route accepts a task, but the real catalog must reject
+    // this model before the persisted provider can receive any content.
+    await generateAndWait(daemon.url, projectId, PRIVATE_PROMPT, 'failed');
+    expect(attemptsByPrompt.size).toBe(0);
+
+    // Exercise retry telemetry with the local HTTP adapter fixture only.
+    // The request, task persistence and analytics sink still use real HTTP.
+    onTestFinished(mockMediaAdapterModels([
+      { surface: 'image', provider: 'custom-image', ids: ['custom-image'] },
+    ]));
     const successTaskId = await generateAndWait(
       daemon.url,
       projectId,

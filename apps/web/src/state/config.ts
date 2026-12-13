@@ -803,19 +803,35 @@ export function loadConfig(): AppConfig {
       merged.baseUrl = resolveFixedOriginBaseUrl(merged.apiProtocol, merged.baseUrl);
     }
 
+    // Restore ordinary preferences without reviving an upstream credential
+    // draft or its automatic model discovery, including on migration writes.
+    const restored: AppConfig = {
+      ...merged,
+      mode: 'daemon',
+      agentId: 'nimi',
+      apiProtocol: DEFAULT_CONFIG.apiProtocol,
+      apiKey: '',
+      model: '',
+      baseUrl: '',
+      apiProviderBaseUrl: '',
+      apiVersion: '',
+      apiProtocolConfigs: {},
+      byokProviderConfigDrafts: {},
+      mediaProviders: {},
+    };
     if (migratedConfig || downgradedUnsupportedChatProtocol) {
       // Best-effort re-persist of the migrated / downgraded config. A localStorage
       // write failure here (quota exceeded, private-mode storage disabled) must not
       // fall through to the outer catch and discard the valid config we just
       // parsed — that would silently reset the user to defaults for the session.
       try {
-        saveConfig(merged);
+        saveConfig(restored);
       } catch {
         // keep the parsed config even if it could not be written back
       }
     }
 
-    return { ...merged, mode: 'daemon', agentId: 'nimi', apiKey: '', model: '', baseUrl: '', apiProtocolConfigs: {}, mediaProviders: {} };
+    return restored;
   } catch {
     return {
       ...DEFAULT_CONFIG,

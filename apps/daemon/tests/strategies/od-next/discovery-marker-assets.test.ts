@@ -33,9 +33,12 @@ it('ships ten loadable main Skills without restoring the retired machine protoco
   expect(assets.taskSkill).toContain('production-ready');
   expect(assets.taskSkill).not.toMatch(/requiredDeliverables|runtime-state|planContractHash/);
   expect(DELIVERABLE_SKILLS).toHaveLength(11);
+  const taskProfileRoot = path.join(folder, 'assets', 'task-profiles');
+  expect(assets.taskProfileRoot).toBe(taskProfileRoot);
   for (const skill of DELIVERABLE_SKILLS) {
-    expect(assets.taskSkill).toContain(`${folder}/assets/task-profiles/${skill.id}.md`);
-    const body = await readFile(path.join(folder, `assets/task-profiles/${skill.id}.md`), 'utf8');
+    const skillPath = `${taskProfileRoot}/${skill.id}.md`;
+    expect(assets.taskSkill).toContain(skillPath);
+    const body = await readFile(skillPath, 'utf8');
     expect(body).not.toMatch(/requiredDeliverables|resultRef=|outcome=completed/);
     expect(assets.taskResources.some(r => r.path.endsWith(`/${skill.id}.md`))).toBe(true);
   }

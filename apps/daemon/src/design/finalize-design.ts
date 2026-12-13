@@ -347,22 +347,17 @@ export async function finalizeDesignPackage(
       now: now(),
     });
 
-    // Phase 7: Anthropic call with bounded blocking timeout. The timeout
-    // controller is always created so DEFAULT_TIMEOUT_MS bounds every call,
-    // regardless of whether the caller supplied a request-abort signal.
-    // When the caller does pass a signal, both cancel paths are honored via
-    // AbortSignal.any so neither replaces the other (per @lefarcen P1 review
-    // on PR #974 round 7: passing options.signal alone disabled the timeout).
-    //
-    // Network errors (DNS, ECONNREFUSED, ECONNRESET) and JSON parse errors
-    // on the response body are rewrapped as FinalizeUpstreamError(502) so
-    // the route handler maps them to 502 UPSTREAM_FAILED rather than 500
-    // INTERNAL. Per @lefarcen P1 review on PR #832: only HTTP-non-OK
-    // responses were previously wrapped, leaving DNS/parse failures to
-    // surface as generic 500s.
+    // Bound the Nimi turn even when the caller supplies its own signal.
     const deadline = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-    const designMd = await generateWorkspaceText(systemPrompt, userPrompt, signal, maxTokens);
+    let designMd: string;
+    try {
+      designMd = await generateWorkspaceText(systemPrompt, userPrompt, signal, maxTokens);
+    } catch (error) {
+      // IPC cancellation loses the distinction between timeout and disconnect.
+      // The composed signal retains the first reason.
+      throw signal.aborted ? signal.reason : error;
+    }
     signal.throwIfAborted();
 
     // Phase 9: atomic write. Mirror PR #493: writeFileSync({flag:'wx'}) →

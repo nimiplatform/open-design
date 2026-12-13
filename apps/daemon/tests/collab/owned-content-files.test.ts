@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { applyOwnedProjectContent, ownedContentFingerprint } from '../../src/collab/owned-content-files.js';
 import type { OwnedContentScope } from '../../src/collab/owned-content-store.js';
+import { subscribe } from '../../src/project-watchers.js';
 import { createVelaCliTeamProjectCatalog } from '../../src/collab/vela-cli-team-projects.js';
 
 const scope: OwnedContentScope = { projectId: 'owner-files', workspaceId: 'w1', resourceTeamId: 'w1', viewerMemberId: 'owner', ownerMemberId: 'owner' };
@@ -69,6 +70,35 @@ describe('owner content materialization', () => {
       expect(f.commit).toHaveBeenCalledWith(2);
     } finally { await f.close(); }
   });
+
+  it.each(['accept', 'rollback'])('keeps both live file subscribers after an owner %s', async (outcome) => {
+    const f = await fixture();
+    const publisher = vi.fn();
+    const events = vi.fn();
+    const publishing = subscribe(f.root, scope.projectId, publisher, { awaitWriteFinish: false });
+    const viewing = subscribe(f.root, scope.projectId, events);
+    try {
+      await publishing.ready;
+      if (outcome === 'rollback') {
+        f.commit.mockRejectedValueOnce(new Error('commit rejected'));
+        await expect(applyOwnedProjectContent(f.options)).rejects.toThrow('commit rejected');
+        expect(await readFile(path.join(f.live, 'index.html'), 'utf8')).toBe('<h1>local</h1>');
+      } else {
+        await expect(applyOwnedProjectContent(f.options)).resolves.toMatchObject({ version: 2 });
+        expect(await readFile(path.join(f.live, 'index.html'), 'utf8')).toBe('<h1>remote</h1>');
+      }
+      await writeFile(path.join(f.live, 'after.html'), '<h1>next local edit</h1>');
+      const added = { type: 'file-changed', path: 'after.html', kind: 'add' };
+      await vi.waitFor(() => {
+        expect(publisher).toHaveBeenCalledWith(added);
+        expect(events).toHaveBeenCalledWith(added);
+      }, { timeout: 8_000 });
+    } finally {
+      await publishing.unsubscribe();
+      await viewing.unsubscribe();
+      await f.close();
+    }
+  }, 20_000);
 
   it('does not try any generated alias when an exact bound root is missing', async () => {
     const f = await fixture();

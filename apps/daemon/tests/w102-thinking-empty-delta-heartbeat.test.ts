@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -159,7 +160,7 @@ describe('W102 · 上游本来就是空的思考帧必须照发(心跳 + 思考�
      * 假 claude:形状逐字照抄真 CLI 的 `--output-format stream-json --verbose`
      * 输出(`stream_event` 包一层,`content_block_delta.delta.thinking` 是空串)。
      */
-    await writeFile(
+    await writeNodeAgent(
       bin,
       `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -190,9 +191,7 @@ w({ type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_w102', cont
 w({ type: 'result', subtype: 'success', is_error: false, session_id: 's-w102' });
 setTimeout(() => process.exit(0), 10);
 `,
-      'utf8',
     );
-    await chmod(bin, 0o755);
     process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`;
 
     const { startServer } = await import('../src/server.js');

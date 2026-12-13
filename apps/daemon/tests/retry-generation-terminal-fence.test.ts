@@ -1,7 +1,8 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter as EventEmitterType } from 'node:events';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import type { PassThrough as PassThroughType } from 'node:stream';
@@ -11,6 +12,7 @@ const spawnState = vi.hoisted(() => ({
   target: '',
   targetSpawnCount: 0,
   staleCloseAfterRetrySpawn: false,
+  closeFirst: undefined as (() => void) | undefined,
 }));
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -21,13 +23,22 @@ vi.mock('node:child_process', async (importOriginal) => {
   return {
     ...actual,
     spawn: vi.fn((command, args, options) => {
-      if (command !== spawnState.target) {
+      // Windows launches a .cmd fixture through cmd.exe /d /s /c.
+      const wrappedTarget = process.platform === 'win32'
+        && path.basename(command).toLowerCase() === 'cmd.exe'
+        && args?.[2] === '/c'
+        && args[3]?.includes(spawnState.target);
+      if (!spawnState.target || (command !== spawnState.target && !wrappedTarget)) {
         return actual.spawn(command, args, options);
       }
 
       spawnState.targetSpawnCount += 1;
       if (spawnState.targetSpawnCount > 1) {
-        return actual.spawn(command, args, options);
+        const retry = actual.spawn(command, args, options);
+        // Tie the stale event to the real retry. On Windows the process-tree
+        // teardown alone can exceed the old fixed delay.
+        retry.once('spawn', () => spawnState.closeFirst?.());
+        return retry;
       }
 
       const child = new EventEmitter() as EventEmitterType & {
@@ -55,11 +66,11 @@ vi.mock('node:child_process', async (importOriginal) => {
       setImmediate(() => {
         child.emit('error', new Error('HTTP 503 Service Unavailable before first token'));
       });
-      setTimeout(() => {
+      spawnState.closeFirst = () => {
         child.exitCode = 1;
-        spawnState.staleCloseAfterRetrySpawn = spawnState.targetSpawnCount > 1;
+        spawnState.staleCloseAfterRetrySpawn = spawnState.targetSpawnCount === 2;
         child.emit('close', 1, null);
-      }, 1_200).unref();
+      };
 
       return child;
     }),
@@ -90,6 +101,7 @@ describe('same-run retry generation terminal fence', () => {
     spawnState.target = '';
     spawnState.targetSpawnCount = 0;
     spawnState.staleCloseAfterRetrySpawn = false;
+    spawnState.closeFirst = undefined;
     restoreEnv(originalEnv);
   });
 
@@ -122,7 +134,7 @@ describe('same-run retry generation terminal fence', () => {
 
 async function writeDelayedSuccessfulClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('claude-code 1.0.0-generation-fence');
   process.exit(0);
@@ -143,9 +155,7 @@ setTimeout(() => {
   }));
   setTimeout(() => process.exit(0), 20);
 }, 1800);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

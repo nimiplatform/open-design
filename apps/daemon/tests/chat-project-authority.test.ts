@@ -88,90 +88,37 @@ async function startChatServer(options: {
 }
 
 describe('chat-owned project route authority', () => {
-  it.each([
-    {
-      label: 'SenseAudio',
-      path: '/api/proxy/senseaudio/stream',
-    },
-    {
-      label: 'AIHubMix',
-      path: '/api/proxy/aihubmix/stream',
-    },
-  ])('denies the $label BYOK tool loop before provider work for a non-creator', async ({
-    path,
-  }) => {
-    const authorizeProjectRequest = vi.fn(
-      async (_req, res: express.Response) => {
-        res.status(403).json({ error: 'WORKSPACE_PROJECT_PERMISSION_DENIED' });
-        return false;
-      },
-    );
-    const api = await startChatServer({ authorizeProjectRequest });
-
-    const response = await fetch(`${api.baseUrl}${path}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        apiKey: 'test-key',
-        model: 'test-model',
-        projectId: 'project-a',
-        // Authority must run before even provider URL validation: resolving a
-        // valid URL may touch DNS, and a later valid request would spend the
-        // caller's key and write the generated file.
-        baseUrl: 'not-a-url',
-        messages: [],
-      }),
+  // Project write permission does not restore the upstream provider proxy.
+  // Probe both caller roles so a registered handler cannot silently return.
+  for (const provider of ['senseaudio', 'aihubmix']) {
+    it.each([false, true])(`does not expose the ${provider} tool loop (creator=%s)`, async (creator) => {
+      const authorizeProjectRequest = vi.fn(async () => creator);
+      const api = await startChatServer({ authorizeProjectRequest });
+      const response = await fetch(`${api.baseUrl}/api/proxy/${provider}/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          apiKey: 'test-key', model: 'test-model', projectId: creator ? 'legacy-project' : 'project-a',
+          baseUrl: 'not-a-url', messages: [],
+        }),
+      });
+      expect(response.status).toBe(404);
+      expect(authorizeProjectRequest).not.toHaveBeenCalled();
+      expect(api.onInterrupt).not.toHaveBeenCalled();
     });
+  }
 
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'WORKSPACE_PROJECT_PERMISSION_DENIED',
-    });
-    expect(authorizeProjectRequest).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      'project-a',
-      { mode: 'write', capability: 'writeFiles' },
-    );
-  });
-
-  it.each([
-    {
-      label: 'SenseAudio',
-      path: '/api/proxy/senseaudio/stream',
-    },
-    {
-      label: 'AIHubMix',
-      path: '/api/proxy/aihubmix/stream',
-    },
-  ])('keeps the $label BYOK tool loop available when the unified gate accepts the creator or an unbound local project', async ({
-    path,
-  }) => {
+  it('accepts an authorized project write through the live interrupt route', async () => {
     const authorizeProjectRequest = vi.fn(async () => true);
     const api = await startChatServer({ authorizeProjectRequest });
-
-    const response = await fetch(`${api.baseUrl}${path}`, {
+    const response = await fetch(`${api.baseUrl}/api/projects/project-a/critique/run-a/interrupt`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        apiKey: 'test-key',
-        model: 'test-model',
-        projectId: 'legacy-project',
-        baseUrl: 'not-a-url',
-        messages: [],
-      }),
     });
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toMatchObject({ error: 'BAD_REQUEST' });
+    expect(response.status).toBe(202);
     expect(authorizeProjectRequest).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      'legacy-project',
-      { mode: 'write', capability: 'writeFiles' },
+      expect.anything(), expect.anything(), 'project-a', { mode: 'write', capability: 'writeFiles' },
     );
+    expect(api.onInterrupt).toHaveBeenCalledOnce();
   });
 
   it('authorizes artifact navigation through the unified project read gate', async () => {

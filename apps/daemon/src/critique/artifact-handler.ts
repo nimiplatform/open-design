@@ -1,4 +1,4 @@
-import { promises as fs, constants as fsConstants } from 'node:fs';
+import { promises as fs, constants as fsConstants, type BigIntStats } from 'node:fs';
 import * as path from 'node:path';
 import type { Request, Response } from 'express';
 import type Database from 'better-sqlite3';
@@ -122,26 +122,19 @@ export function handleCritiqueArtifact(
       return;
     }
 
-    // Open the file once and stream from the resulting fd. The earlier
-    // shape did `lstat(path) → validate → createReadStream(path)`, which
-    // left a time-of-check / time-of-use window where a local actor with
-    // write access to the critique-artifacts directory could swap in a
-    // symlink or a larger file between the validation and the reopen.
-    // Opening once with O_NOFOLLOW (where the platform supports it) and
-    // stat'ing the open fd via fileHandle.stat() means the size and
-    // file-type checks describe the exact bytes we are about to stream
-    // (mrcfps follow-up on PR #1085).
-    //
-    // O_NOFOLLOW is a POSIX flag; on Windows the constant resolves to
-    // undefined and the open fall-through behaves like a normal read.
-    // The path-traversal guard above plus the orchestrator never writing
-    // through symlinks make Windows still safe in practice.
-    const noFollowFlag =
-      typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
-    const openFlags = fsConstants.O_RDONLY | noFollowFlag;
+    // Windows has no O_NOFOLLOW. Reject links in the path and compare the
+    // opened file with the directory entry before serving any bytes.
+    const noFollowFlag = fsConstants.O_NOFOLLOW ?? 0;
+    let expected: BigIntStats;
     let fileHandle: Awaited<ReturnType<typeof fs.open>>;
     try {
-      fileHandle = await fs.open(resolvedArtifactPath, openFlags);
+      const root = await fs.realpath(artifactsRoot);
+      const candidate = path.join(root, relToRoot);
+      expected = await fs.lstat(candidate, { bigint: true });
+      if (!expected.isFile() || path.relative(candidate, await fs.realpath(candidate)) !== '') {
+        throw new Error('Invalid critique artifact path');
+      }
+      fileHandle = await fs.open(candidate, fsConstants.O_RDONLY | noFollowFlag);
     } catch {
       // ELOOP from O_NOFOLLOW (symlink), ENOENT (vanished), EACCES, etc.
       res
@@ -151,8 +144,8 @@ export function handleCritiqueArtifact(
     }
 
     try {
-      const stat = await fileHandle.stat();
-      if (!stat.isFile()) {
+      const stat = await fileHandle.stat({ bigint: true });
+      if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino) {
         await fileHandle.close();
         res
           .status(HTTP_NOT_FOUND)

@@ -1,4 +1,5 @@
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from './node-fixture.ts';
 import { dirname, join } from 'node:path';
 
 export type FakeVelaOptions = {
@@ -57,8 +58,7 @@ export async function writeFakeVelaBin(root: string, options: FakeVelaOptions = 
   await mkdir(root, { recursive: true });
   const bin = join(root, 'vela');
   await writeFile(bin, renderFakeVelaScript(options), 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  return makeNodeFixtureExecutable(bin);
 }
 
 export async function seedVelaLoginConfig(

@@ -437,10 +437,10 @@ describe('RecentProjectsStrip', () => {
       });
     });
 
-    await waitFor(() => expect(container.querySelector('.recent-projects__card-thumb-html')).not.toBeNull());
-    expect(
-      (container.querySelector('iframe') as HTMLIFrameElement | null)?.getAttribute('src'),
-    ).toContain('workspaceId=ws-1');
+    await waitFor(() => {
+      const frame = container.querySelector('.recent-projects__card-thumb-html iframe');
+      expect(frame?.getAttribute('src')).toContain('workspaceId=ws-1');
+    });
     const readyProjectCalls = vi.mocked(fetchProjectFiles).mock.calls.filter(
       ([id]) => id === 'project-ready',
     );

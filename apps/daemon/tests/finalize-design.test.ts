@@ -8,7 +8,8 @@
 // namespace import (`import * as fs from 'node:fs'`) gives a frozen
 // Module Namespace Object that `vi.spyOn` cannot mutate.
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import type http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,6 +21,7 @@ import {
   openDatabase,
   upsertMessage,
 } from '../src/db.js';
+import * as nimiHost from '../src/nimi-host-client.js';
 import { isSafeId, writeProjectFile } from '../src/projects.js';
 import {
   appendVersionedApiPath,
@@ -45,7 +47,7 @@ let tempDir: string | null = null;
 let projectsRoot: string | null = null;
 
 afterEach(() => {
-  closeDatabase();
+  if (tempDir) closeDatabase();
   vi.restoreAllMocks();
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   tempDir = null;
@@ -534,17 +536,41 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     return { db, projectsRoot, designSystemsRoot };
   }
 
-  function happyFetch(designMd: string): typeof globalThis.fetch {
-    return vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          content: [{ type: 'text', text: designMd }],
-          usage: { input_tokens: 1234, output_tokens: 567 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    ) as any;
+  // Keep the host client, prompt synthesis, SQLite transcript and atomic writer
+  // real. Only the supervised worker's parent channel is local to each test.
+  function workspaceHost(...replies: (readonly string[] | Error)[]) {
+    const channel = new EventEmitter();
+    const send = vi.fn(({ id, kind }) => {
+      if (kind !== 'request') return;
+      const reply = replies.shift();
+      if (!reply) return; // Hold the request open for cancellation tests.
+      if (reply instanceof Error) {
+        channel.emit('message', { kind: 'reply', id, error: reply.message });
+        return;
+      }
+      const items = reply.map(text => ({ type: 'text', text }));
+      channel.emit('message', {
+        kind: 'reply',
+        id,
+        value: { output: { type: 'text-generate', finishReason: 'stop', items } },
+      });
+    });
+    vi.stubGlobal('process', Object.create(process, {
+      connected: { value: true },
+      send: { value: send },
+      on: { value: channel.on.bind(channel) },
+      once: { value: channel.once.bind(channel) },
+      off: { value: channel.off.bind(channel) },
+    }));
+    nimiHost.connectDesignWorker();
+    onTestFinished(() => {
+      channel.emit('disconnect');
+      vi.unstubAllGlobals();
+    });
+    return send;
   }
+
+  const workspaceOptions = { apiKey: '', model: 'Nimi' };
 
   it('writes DESIGN.md atomically on the happy path', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline({
@@ -552,13 +578,8 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
       designSystemBody: '# shadcn\n## tone\nminimal, opinionated.\n',
     });
 
-    const fetchImpl = happyFetch('# DESIGN.md\n## Summary\nA landing page.\n');
-    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl,
-    } as any);
+    workspaceHost(['# DESIGN.md\n## Summary\nA landing page.\n']);
+    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
 
     expect(result.designMdPath).toBe(path.join(projectsRoot, PROJECT_ID, 'DESIGN.md'));
     expect(fs.existsSync(result.designMdPath)).toBe(true);
@@ -572,63 +593,46 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     expect(dirEntries).not.toContain('.finalize.lock');
   });
 
-  it('uses Google Gemini generateContent when finalize protocol is google', async () => {
+  it('sends only the synthesis prompts and token limit to Nimi even with a legacy provider option', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline({
       designSystemId: 'shadcn',
       designSystemBody: '# shadcn\n',
     });
-    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) =>
-      new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { text: '# DESIGN.md\n' },
-                  { text: '## Summary\nGemini synthesis.\n' },
-                ],
-              },
-            },
-          ],
-          usageMetadata: {
-            promptTokenCount: 4321,
-            candidatesTokenCount: 876,
-          },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    );
+    const send = workspaceHost(['# DESIGN.md\n', '## Summary\nWorkspace synthesis.\n']);
+    const fetchImpl = vi.fn();
 
     const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
+      ...workspaceOptions,
       protocol: 'google',
-      apiKey: 'AIza-test-key',
-      baseUrl: 'https://generativelanguage.googleapis.com',
-      model: 'gemini-2.0-flash',
-      fetchImpl: fetchImpl as any,
-    } as any);
-
-    expect(result.model).toBe('gemini-2.0-flash');
-    expect(result.inputTokens).toBe(4321);
-    expect(result.outputTokens).toBe(876);
-    expect(fs.readFileSync(result.designMdPath, 'utf8')).toBe(
-      '# DESIGN.md\n## Summary\nGemini synthesis.\n',
-    );
-
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchImpl.mock.calls[0]!;
-    expect(url).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-    );
-    expect((init as RequestInit).headers).toMatchObject({
-      'content-type': 'application/json',
-      'x-goog-api-key': 'AIza-test-key',
+      fetchImpl,
     });
-    const body = JSON.parse((init as RequestInit).body as string);
-    expect(body.systemInstruction.parts[0].text).toContain('# DESIGN.md');
-    expect(body.contents).toHaveLength(1);
-    expect(body.contents[0].role).toBe('user');
-    expect(body.contents[0].parts[0].text).toContain('Synthesize DESIGN.md');
-    expect(body.generationConfig.maxOutputTokens).toBe(16000);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.model).toBe('Nimi');
+    expect(result.inputTokens).toBeNull();
+    expect(result.outputTokens).toBeNull();
+    expect(fs.readFileSync(result.designMdPath, 'utf8')).toBe(
+      '# DESIGN.md\n## Summary\nWorkspace synthesis.\n',
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [request] = send.mock.calls[0]!;
+    expect(request).toEqual({
+      kind: 'request',
+      id: expect.any(String),
+      operation: 'design.turn',
+      input: {
+        maxTokens: 16000,
+        messages: [
+          { role: 'system', text: expect.stringContaining('# DESIGN.md') },
+          { role: 'user', text: expect.stringContaining('Synthesize DESIGN.md') },
+        ],
+      },
+    });
+    const prompt = request.input.messages[1].text;
+    expect(prompt).toContain('design me a landing page');
+    expect(prompt).toContain('here is the html');
+    expect(prompt).toContain('## Active design system: shadcn\n# shadcn');
   });
 
   it('response carries every documented field with correct types', async () => {
@@ -636,20 +640,15 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
       designSystemId: 'shadcn',
       designSystemBody: '# shadcn\n',
     });
-    const fetchImpl = happyFetch('# DESIGN.md\nbody\n');
-    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl,
-    } as any);
+    const designMd = '# DESIGN.md\n设计\n';
+    workspaceHost([designMd]);
+    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
 
     expect(typeof result.designMdPath).toBe('string');
-    expect(typeof result.bytesWritten).toBe('number');
-    expect(result.bytesWritten).toBeGreaterThan(0);
-    expect(result.model).toBe('claude-opus-4-7');
-    expect(result.inputTokens).toBe(1234);
-    expect(result.outputTokens).toBe(567);
+    expect(result.bytesWritten).toBe(Buffer.byteLength(designMd, 'utf8'));
+    expect(result.model).toBe('Nimi');
+    expect(result.inputTokens).toBeNull();
+    expect(result.outputTokens).toBeNull();
     expect(result.artifact).toBeNull(); // no artifact seeded
     expect(result.transcriptMessageCount).toBe(2);
     expect(result.designSystemId).toBe('shadcn');
@@ -659,48 +658,28 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline({
       designSystemId: null,
     });
-    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
-      // Capture the body for assertion.
-      const body = JSON.parse(init.body as string);
-      expect(body.system).toContain('# DESIGN.md');
-      expect(body.messages[0].content).toContain('## Active design system: none');
-      expect(body.messages[0].content).toContain(
-        '(no design system selected for this project)',
-      );
-      return new Response(
-        JSON.stringify({
-          content: [{ type: 'text', text: '# DESIGN.md\nbody\n' }],
-          usage: { input_tokens: 1, output_tokens: 1 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    });
+    const send = workspaceHost(['# DESIGN.md\nbody\n']);
+    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
 
-    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl: fetchImpl as any,
-    } as any);
     expect(result.designSystemId).toBeNull();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [system, user] = send.mock.calls[0]![0].input.messages;
+    expect(system.text).toContain('# DESIGN.md');
+    expect(user.text).toContain('## Active design system: none');
+    expect(user.text).toContain('(no design system selected for this project)');
   });
 
   it('throws FinalizePackageLockedError when .finalize.lock is already held', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
     const lockPath = path.join(projectsRoot, PROJECT_ID, '.finalize.lock');
     fs.writeFileSync(lockPath, '');
-    const fetchImpl = happyFetch('# DESIGN.md\nbody\n');
+    const send = workspaceHost(['# DESIGN.md\nbody\n']);
 
     await expect(
-      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://api.anthropic.com',
-        model: 'claude-opus-4-7',
-        fetchImpl,
-      } as any),
+      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions),
     ).rejects.toBeInstanceOf(FinalizePackageLockedError);
 
+    expect(send).not.toHaveBeenCalled();
     // DESIGN.md must NOT have been written; the pre-existing lock prevented it.
     expect(fs.existsSync(path.join(projectsRoot, PROJECT_ID, 'DESIGN.md'))).toBe(false);
 
@@ -712,48 +691,34 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
     const finalPath = path.join(projectsRoot, PROJECT_ID, 'DESIGN.md');
 
-    await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl: happyFetch('# DESIGN.md\nfirst run\n'),
-    } as any);
+    workspaceHost(['# DESIGN.md\nfirst run\n'], ['# DESIGN.md\nsecond run\n']);
+    await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
     expect(fs.readFileSync(finalPath, 'utf8')).toBe('# DESIGN.md\nfirst run\n');
 
     // Inject a sentinel between finalize calls.
     fs.writeFileSync(finalPath, 'sentinel\n');
     expect(fs.readFileSync(finalPath, 'utf8')).toBe('sentinel\n');
 
-    await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl: happyFetch('# DESIGN.md\nsecond run\n'),
-    } as any);
+    await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
     expect(fs.readFileSync(finalPath, 'utf8')).toBe('# DESIGN.md\nsecond run\n');
   });
 
-  it('cleans up tmp file AND lock file on every error path', async () => {
+  it('cleans up the partial temp file and lock on a write error', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
+    workspaceHost(['# DESIGN.md\nbody\n']);
 
-    // Force a crash mid-write: spy on writeFileSync and throw on the
-    // DESIGN.md.tmp.* path. Other writeFileSync usages (e.g. transcript-
-    // export within this same call) must continue to work.
+    // Fail after creating the temporary file so cleanup has real work to do.
     const realWrite = fs.writeFileSync;
     vi.spyOn(fs, 'writeFileSync').mockImplementation((p: any, ...rest: any[]) => {
       if (typeof p === 'string' && p.includes('DESIGN.md.tmp.')) {
+        realWrite(p, 'partial');
         throw new Error('disk full');
       }
       return (realWrite as any)(p, ...rest);
     });
 
     await expect(
-      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://api.anthropic.com',
-        model: 'claude-opus-4-7',
-        fetchImpl: happyFetch('# DESIGN.md\nbody\n'),
-      } as any),
+      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions),
     ).rejects.toThrow(/disk full/);
 
     const dirEntries = fs.readdirSync(path.join(projectsRoot, PROJECT_ID));
@@ -762,26 +727,19 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     expect(dirEntries).not.toContain('.finalize.lock');
   });
 
-  it('uses the default https://api.anthropic.com baseUrl when baseUrl is omitted', async () => {
+  it('honors a custom Nimi token limit without provider credentials or a base URL', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
-    const fetchImpl = vi.fn(async (url: string) => {
-      expect(url.startsWith('https://api.anthropic.com/v1/messages')).toBe(true);
-      return new Response(
-        JSON.stringify({
-          content: [{ type: 'text', text: '# DESIGN.md\n' }],
-          usage: { input_tokens: 1, output_tokens: 1 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    });
+    const send = workspaceHost(['# DESIGN.md\n']);
 
     await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      // baseUrl deliberately omitted
-      model: 'claude-opus-4-7',
-      fetchImpl: fetchImpl as any,
-    } as any);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+      ...workspaceOptions,
+      maxTokens: 4096,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toMatchObject({
+      operation: 'design.turn',
+      input: { maxTokens: 4096 },
+    });
   });
 
   // PR #832 P1 fix from @lefarcen: imported-folder projects (created via
@@ -827,12 +785,8 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
       events: [{ kind: 'text', text: 'hi' }],
     });
 
-    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-      fetchImpl: happyFetch('# DESIGN.md\nimported folder body\n'),
-    } as any);
+    workspaceHost(['# DESIGN.md\nimported folder body\n']);
+    const result = await finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions);
 
     // DESIGN.md must land in the user's actual folder, NOT the hidden
     // `.od/projects/<id>` dir.
@@ -845,132 +799,76 @@ describe('finalizeDesignPackage (pipeline integration)', () => {
     expect(fs.existsSync(path.join(projectsRoot, PROJECT_ID, 'DESIGN.md'))).toBe(false);
   });
 
-  // PR #832 P1 fix from @lefarcen: network failures (DNS, ECONNREFUSED,
-  // fetch TypeError) used to fall through the route's catch-all and surface
-  // as 500 INTERNAL. Post-fix they are rewrapped as
-  // FinalizeUpstreamError(502, ...) inside the function so the route maps
-  // to 502 UPSTREAM_UNAVAILABLE with redacted details.
-  it('rewraps fetch network rejection as FinalizeUpstreamError(502)', async () => {
+  it.each([
+    ['a rejected design turn', new Error('Workspace generation failed'), 'Workspace generation failed'],
+    ['empty text', ['  \n'], 'Nimi returned no text'],
+  ] as const)('preserves the previous DESIGN.md and releases the lock on %s', async (_label, reply, message) => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
-
-    const networkError = new TypeError('fetch failed');
-    (networkError as any).cause = { code: 'ENOTFOUND' };
-    const fetchImpl = vi.fn(async () => {
-      throw networkError;
-    });
+    const dir = path.join(projectsRoot, PROJECT_ID);
+    const finalPath = path.join(dir, 'DESIGN.md');
+    fs.writeFileSync(finalPath, 'previous\n');
+    const send = workspaceHost(reply);
 
     await expect(
-      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://nonexistent.invalid',
-        model: 'claude-opus-4-7',
-        fetchImpl: fetchImpl as any,
-      } as any),
-    ).rejects.toMatchObject({
-      name: 'FinalizeUpstreamError',
-      status: 502,
-    });
+      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, workspaceOptions),
+    ).rejects.toThrow(message);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(finalPath, 'utf8')).toBe('previous\n');
+    const entries = fs.readdirSync(dir);
+    expect(entries.filter(name => name.startsWith('DESIGN.md.tmp.'))).toEqual([]);
+    expect(entries).not.toContain('.finalize.lock');
   });
 
-  it('rewraps 200 with non-JSON body as FinalizeUpstreamError(502)', async () => {
+  it('cancels the pending Nimi turn on timeout even with a live caller signal', async () => {
     const { db, projectsRoot, designSystemsRoot } = setupPipeline();
+    const caller = new AbortController();
+    const send = workspaceHost();
+    const generate = vi.spyOn(nimiHost, 'generateWorkspaceText');
 
-    // 200 OK with text/html body — response.json() will throw SyntaxError.
-    const fetchImpl = vi.fn(async () =>
-      new Response('<html>upstream proxy error</html>', {
-        status: 200,
-        headers: { 'content-type': 'text/html' },
-      }),
-    );
-
+    // AbortSignal.timeout uses a native deadline outside Vitest's fake clock.
+    // Wait for the actual cancellation of the outstanding IPC request.
     await expect(
       finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://api.anthropic.com',
-        model: 'claude-opus-4-7',
-        fetchImpl: fetchImpl as any,
-      } as any),
-    ).rejects.toMatchObject({
-      name: 'FinalizeUpstreamError',
-      status: 502,
-    });
-  });
-
-  // PR #974 round 7 (lefarcen P1): the helper used to disable its own
-  // timeout when the caller passed a request-abort signal. These two tests
-  // pin the AbortSignal.any combination so neither cancel path replaces the
-  // other. The `timeoutMs` option exists solely so these tests can exercise
-  // the abort path without a 120 s real-time wait or fake-timer chains.
-  it('aborts after the helper timeout fires even when caller signal never aborts', async () => {
-    const { db, projectsRoot, designSystemsRoot } = setupPipeline({
-      designSystemId: 'shadcn',
-      designSystemBody: '# shadcn\n',
-    });
-
-    let capturedSignal: AbortSignal | undefined;
-    const hangingFetch = vi.fn((_url: string, init?: RequestInit) => {
-      capturedSignal = init?.signal ?? undefined;
-      return new Promise<Response>((_resolve, reject) => {
-        capturedSignal?.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        });
-      });
-    }) as unknown as typeof globalThis.fetch;
-
-    const callerController = new AbortController();
-    await expect(
-      finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://api.anthropic.com',
-        model: 'claude-opus-4-7',
-        fetchImpl: hangingFetch as any,
-        signal: callerController.signal,
+        ...workspaceOptions,
+        signal: caller.signal,
         timeoutMs: 50,
-      } as any),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+      }),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
 
-    expect(callerController.signal.aborted).toBe(false);
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(caller.signal.aborted).toBe(false);
+    const signal = generate.mock.calls[0]![2];
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason.name).toBe('TimeoutError');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0]![0].kind).toBe('request');
+    expect(send.mock.calls[1]![0]).toEqual({ kind: 'cancel', id: send.mock.calls[0]![0].id });
+    const entries = fs.readdirSync(path.join(projectsRoot, PROJECT_ID));
+    expect(entries).not.toContain('DESIGN.md');
+    expect(entries).not.toContain('.finalize.lock');
   });
 
-  it('aborts immediately when caller signal aborts before fetch settles', async () => {
-    const { db, projectsRoot, designSystemsRoot } = setupPipeline({
-      designSystemId: 'shadcn',
-      designSystemBody: '# shadcn\n',
-    });
-
-    const callerController = new AbortController();
-    callerController.abort();
-
-    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
-      if (init?.signal?.aborted) {
-        const err = new Error('aborted');
-        err.name = 'AbortError';
-        throw err;
-      }
-      throw new Error('fetch should not see a non-aborted signal when caller aborted pre-flight');
-    }) as unknown as typeof globalThis.fetch;
+  it('rejects a pre-aborted caller before sending a Nimi turn', async () => {
+    const { db, projectsRoot, designSystemsRoot } = setupPipeline();
+    const caller = new AbortController();
+    caller.abort();
+    const send = workspaceHost(['# DESIGN.md\n']);
 
     await expect(
       finalizeDesignPackage(db, projectsRoot, designSystemsRoot, PROJECT_ID, {
-        apiKey: 'sk-test',
-        baseUrl: 'https://api.anthropic.com',
-        model: 'claude-opus-4-7',
-        fetchImpl: fetchImpl as any,
-        signal: callerController.signal,
-      } as any),
+        ...workspaceOptions,
+        signal: caller.signal,
+      }),
     ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(send).not.toHaveBeenCalled();
+    const entries = fs.readdirSync(path.join(projectsRoot, PROJECT_ID));
+    expect(entries).not.toContain('DESIGN.md');
+    expect(entries).not.toContain('.finalize.lock');
   });
 });
 
-// HTTP-layer tests for the route handler's validation. Boot the daemon
-// once via startServer({ port: 0, returnServer: true }) and send real
-// HTTP POSTs. These tests exercise the validation branches the function-
-// level tests above cannot reach (validateExternalApiBaseUrl is a
-// closure inside startServer, not exported).
-describe('POST /api/projects/:id/finalize/anthropic — HTTP-layer validation', () => {
+describe('POST /api/projects/:id/finalize/:provider — HTTP-layer validation', () => {
   let server: http.Server;
   let serverBaseUrl: string;
 
@@ -986,67 +884,63 @@ describe('POST /api/projects/:id/finalize/anthropic — HTTP-layer validation', 
 
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeDatabase();
   });
 
-  function postJson(id: string, body: unknown): Promise<Response> {
-    return fetch(`${serverBaseUrl}/api/projects/${id}/finalize/anthropic`, {
+  function postJson(route: string, body: unknown): Promise<Response> {
+    return fetch(`${serverBaseUrl}/api/projects${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
   }
 
-  it('400 BAD_REQUEST when baseUrl is not a valid URL (test #13)', async () => {
-    const res = await postJson('p1', {
-      apiKey: 'sk-test',
-      baseUrl: 'not-a-url',
-      model: 'claude-opus-4-7',
-    });
+  it.each(['not-a-url', 'http://10.0.0.1', 'https://example.invalid'])(
+    'rejects the legacy provider route before handling baseUrl %s',
+    async baseUrl => {
+      const generate = vi.spyOn(nimiHost, 'generateWorkspaceText');
+      const res = await postJson('/p1/finalize/anthropic', { baseUrl });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error.code).toBe('NOT_FOUND');
+      expect(body.error.message).toContain('Nimi');
+      expect(generate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, -1, '4096'])('rejects invalid maxTokens %j on the Nimi route', async maxTokens => {
+    const res = await postJson('/p1/finalize/nimi', { maxTokens });
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error.code).toBe('BAD_REQUEST');
+    expect(body.error.message).toContain('maxTokens');
   });
 
-  it('403 FORBIDDEN when baseUrl points at a private internal IP (test #14)', async () => {
-    // validateBaseUrl explicitly allows loopback (for local OpenAI-compatible
-    // servers) but blocks private internal IPs (10/8, 172.16/12, 192.168/16,
-    // fc00::/7, fe80::/10) — see apps/daemon/src/connectionTest.ts:158-185.
-    const res = await postJson('p1', {
-      apiKey: 'sk-test',
-      baseUrl: 'http://10.0.0.1',
-      model: 'claude-opus-4-7',
-    });
-    expect(res.status).toBe(403);
-    const body = await res.json();
-    expect(body.error.code).toBe('FORBIDDEN');
+  it('finalizes through Nimi without a provider key and forwards the requested limit', async () => {
+    const created = await postJson('', { id: 'finalize-nimi', name: 'Finalize through Nimi' });
+    expect(created.ok).toBe(true);
+    const generate = vi.spyOn(nimiHost, 'generateWorkspaceText').mockResolvedValue('# DESIGN.md\n');
+    const res = await postJson('/finalize-nimi/finalize/nimi', { maxTokens: 2048 });
+    expect(res.status).toBe(200);
+    const result = await res.json();
+    expect(result.model).toBe('Nimi');
+    expect(fs.readFileSync(result.designMdPath, 'utf8')).toBe('# DESIGN.md\n');
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledWith(
+      expect.stringContaining('# DESIGN.md'),
+      expect.stringContaining('Project ID: finalize-nimi'),
+      expect.any(AbortSignal),
+      2048,
+    );
   });
 
-  it('400 BAD_REQUEST when apiKey is missing (test #15)', async () => {
-    const res = await postJson('p1', {
-      // apiKey deliberately omitted
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-    });
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error.code).toBe('BAD_REQUEST');
-    expect(body.error.message.toLowerCase()).toContain('apikey');
-  });
-
-  it('400 BAD_REQUEST when :id contains characters outside the safe-id regex (test #16)', async () => {
-    // isSafeId allows only [A-Za-z0-9._-]{1,128}. An id like `bad!id`
-    // contains `!` and must be rejected before any DB or filesystem work.
-    const res = await postJson('bad!id', {
-      apiKey: 'sk-test',
-      baseUrl: 'https://api.anthropic.com',
-      model: 'claude-opus-4-7',
-    });
+  it('rejects an unsafe project id on the Nimi route before any database or file access', async () => {
+    const res = await postJson('/bad!id/finalize/nimi', {});
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error.code).toBe('BAD_REQUEST');
     expect(body.error.message.toLowerCase()).toContain('project id');
   });
-
 });
 
 // Path-traversal regression coverage flagged by @lefarcen on PR #832.

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 // Tiny fake MP4 header — just enough to assert the result has bytes.
 const FAKE_MP4 = Buffer.from([
@@ -20,44 +21,29 @@ const FAKE_MP4 = Buffer.from([
   0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
 ]);
 
-describe('openrouter video generation', () => {
+describe('OpenRouter video adapter', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
-  const originalPollInterval = process.env.OD_OPENROUTER_VIDEO_POLL_INTERVAL_MS;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-openrouter-video-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    process.env.OD_OPENROUTER_VIDEO_POLL_INTERVAL_MS = '0';
-    process.env.OD_OPENROUTER_API_KEY = 'sk-or-test-key-1234';
+    vi.stubEnv('OD_OPENROUTER_VIDEO_POLL_INTERVAL_MS', '0');
+    vi.stubEnv('OD_OPENROUTER_VIDEO_MAX_POLL_MS', undefined);
+    vi.stubEnv('OD_OPENROUTER_API_KEY', 'sk-or-test-key-1234');
+    return setupMediaAdapter(projectRoot, [
+      {
+        surface: 'video',
+        provider: 'openrouter',
+        ids: ['openrouter/bytedance/seedance-2.0', 'openrouter/bytedance/seedance-2.0:1080p'],
+      },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    delete process.env.OD_OPENROUTER_API_KEY;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    if (originalPollInterval == null) {
-      delete process.env.OD_OPENROUTER_VIDEO_POLL_INTERVAL_MS;
-    } else {
-      process.env.OD_OPENROUTER_VIDEO_POLL_INTERVAL_MS = originalPollInterval;
-    }
     await rm(root, { recursive: true, force: true });
   });
 
@@ -527,37 +513,27 @@ describe('openrouter video generation', () => {
 // OpenRouter IMAGE generation tests (synchronous, via chat/completions)
 // ═══════════════════════════════════════════════════════════════════════════
 
-describe('openrouter image generation', () => {
+describe('OpenRouter image adapter', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-openrouter-image-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    process.env.OD_OPENROUTER_API_KEY = 'sk-or-img-test-key';
+    vi.stubEnv('OD_OPENROUTER_API_KEY', 'sk-or-img-test-key');
+    return setupMediaAdapter(projectRoot, [
+      {
+        surface: 'image',
+        provider: 'openrouter',
+        ids: ['openrouter/google/gemini-2.5-flash-image', 'openrouter/black-forest-labs/flux-1.1-pro'],
+      },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    delete process.env.OD_OPENROUTER_API_KEY;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
     await rm(root, { recursive: true, force: true });
   });
 

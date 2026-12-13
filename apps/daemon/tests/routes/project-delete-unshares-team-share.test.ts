@@ -511,6 +511,7 @@ describe('member-side convergence after an owner unshare (spec 04 §11, known ga
       expect(memberRow).toBeTruthy();
       expect(memberRow?.workspaceVisibility).toBe('team');
     } finally {
+      closeDatabase();
       fs.rmSync(memberTempDir, { recursive: true, force: true });
     }
   });

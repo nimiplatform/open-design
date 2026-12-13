@@ -37,6 +37,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ArtifactCards, FileOpsSummary } from '../../src/components/FileOpsSummary';
+import { previewResponse } from '../helpers/project-preview';
 import { CollabProvider } from '../../src/collab/collab-context';
 import type { FileOpEntry } from '../../src/runtime/file-ops';
 import { workspaceContextFixture } from '../helpers/workspace-context';
@@ -75,7 +76,7 @@ const VIDEO_SHOT = '/api/projects/p1/chat-artifact-snapshots/snap-vid-1/thumbnai
 function stubHeadProbeAsReachable() {
   return vi
     .spyOn(globalThis, 'fetch')
-    .mockImplementation(async () => new Response('', { status: 200 }));
+    .mockImplementation(async (input) => previewResponse(input) ?? new Response('', { status: 200 }));
 }
 
 afterEach(() => {
@@ -239,7 +240,7 @@ describe('HTML 产物卡 · 有当轮快照', () => {
  * ------------------------------------------------------------------ */
 describe('HTML 产物卡 · 没有当轮快照(旧会话 / 截图失败 / 配额满)', () => {
   it('降级成 live iframe 显示最新 html', async () => {
-    stubHeadProbeAsReachable();
+    const probe = stubHeadProbeAsReachable();
     renderPanel([fileOpEntry('landing.html')]);
 
     const frame = await waitFor(() => {
@@ -247,7 +248,11 @@ describe('HTML 产物卡 · 没有当轮快照(旧会话 / 截图失败 / 配额
       expect(found, '没有快照时卡面既不是 iframe 也不是别的东西').not.toBeNull();
       return found!;
     });
-    expect(frame.getAttribute('src')).toBe(raw('landing.html'));
+    const expected = new URL(`/api/projects/${PROJECT_ID}/preview/scope-live/landing.html`, window.location.origin);
+    await waitFor(() => expect(frame.src).toBe(expected.href));
+    expect(probe).toHaveBeenCalledWith(
+      `/api/projects/${PROJECT_ID}/preview-url?file=landing.html`, { cache: 'no-store' },
+    );
   });
 
   it('快照还没写完 / 失败 / 旧会话,都走同一条降级支,而且不写任何失败文案', async () => {

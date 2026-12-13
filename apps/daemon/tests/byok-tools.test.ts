@@ -16,6 +16,21 @@ import {
 } from '../src/byok-tools.js';
 import { getAssetValidatingDispatcher } from '../src/connectionTest.js';
 
+// The standalone adapter constructs its allowlist at module load. Supply its
+// private test inputs here. The real catalog rejects these ids in
+// media/alias-capability.test.ts, and the old proxy routes are not installed.
+vi.mock('../src/media/models.js', async (importOriginal) => {
+  const models = await importOriginal<typeof import('../src/media/models.js')>();
+  const ids = ['senseaudio-image-2.0-260319', 'senseaudio-image-1.0-260319', 'doubao-seedream-5-0-260128'];
+  return {
+    ...models,
+    IMAGE_MODELS: [
+      ...models.IMAGE_MODELS,
+      ...ids.map((id) => ({ id, provider: 'senseaudio', label: id, hint: '', caps: [] })),
+    ],
+  };
+});
+
 describe('BYOK_SENSEAUDIO_TOOLS', () => {
   it('exports an OpenAI-shaped generate_image tool definition', () => {
     const tool = BYOK_SENSEAUDIO_TOOLS.find(

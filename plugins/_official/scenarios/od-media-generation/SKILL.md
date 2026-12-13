@@ -50,10 +50,9 @@ artifact reference that `live-artifact` can wrap:
 - `aspect` — one of `1:1` / `16:9` / `9:16` / `4:3` / `3:4`. Default
   `16:9`. The contracts `MediaAspect` union enumerates the legal
   values.
-- `provider` — left blank by default so the daemon picks the user's
-  configured provider for this media kind
-  (see Settings → Media providers).
-  Only set this when the user names a provider explicitly.
+- Leave `provider` blank. Use the model selected for this media type in Nimi.
+  If the selection is unavailable or does not match the user's request,
+  ask them to open the Nimi button and choose a model under **AI Models**.
 
 After the media atom returns:
 

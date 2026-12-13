@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -129,7 +130,7 @@ function restoreEnv(env: Record<string, string | undefined>): void {
 // non-retryable so the run fails on the first attempt).
 async function writeHardQuotaClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-hard-quota'); process.exit(0); }
@@ -138,10 +139,7 @@ console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-quo
 process.stderr.write('You have exceeded your current quota. Please upgrade your plan to continue.\\n');
 setTimeout(() => process.exit(1), 20);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

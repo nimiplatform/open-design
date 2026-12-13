@@ -140,7 +140,7 @@ function scan(): Hit[] {
   const hits: Hit[] = [];
   for (const [root, suffix] of SCAN_ROOTS) {
     for (const file of walk(path.join(REPO, root), suffix)) {
-      const rel = path.relative(REPO, file);
+      const rel = path.relative(REPO, file).split(path.sep).join('/');
       readFileSync(file, 'utf8').split('\n').forEach((raw, index) => {
         const text = raw.trim();
         if (text.length < 15) return;

@@ -304,6 +304,23 @@ describe('GET /api/projects/:projectId/critique/:runId/artifact', () => {
     expect(status).toBe(404);
   });
 
+  it('refuses an artifact reached through a linked run directory', async () => {
+    const target = join(artifactsRoot, 'other-run');
+    mkdirSync(target);
+    writeFileSync(join(target, 'artifact.html'), 'not this run');
+    const project = join(artifactsRoot, 'p1');
+    mkdirSync(project);
+    const directory = join(project, 'crun_directory');
+    symlinkSync(target, directory, process.platform === 'win32' ? 'junction' : 'dir');
+    insertCritiqueRun(db, {
+      id: 'crun_directory', projectId: 'p1', status: 'shipped', score: 9,
+      rounds: [{ n: 1, composite: 9, mustFix: 0, decision: 'ship' }],
+      artifactPath: join(directory, 'artifact.html'), protocolVersion: 1,
+    });
+    const response = await get(`${baseUrl}/api/projects/p1/critique/crun_directory/artifact`);
+    expect(response.status).toBe(404);
+  });
+
   // ---- 400: bad input ------------------------------------------------------
 
   it('returns 400 when runId is whitespace-only', async () => {

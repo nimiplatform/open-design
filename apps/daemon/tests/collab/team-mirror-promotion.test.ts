@@ -15,6 +15,7 @@ import { withLastKnownWorkspaceContext } from '../../src/collab/workspace-contex
 import { teamProjectMaterializationSupersedes } from '../../src/collab/team-mirror-materializer.js';
 import type { AuthorizedTeamProjectPullReceipt } from '../../src/collab/authorized-team-project-pull.js';
 import { projectResourceIdFor } from '../../src/integrations/vela-team-projects.js';
+import { subscribe } from '../../src/project-watchers.js';
 
 const roots: string[] = [];
 const resourceId = projectResourceIdFor('project-1', {
@@ -193,6 +194,32 @@ describe('authorized team mirror promotion', () => {
     expect(await readdir(fx.journalDir)).toEqual([]);
     expect((await readdir(fx.root)).some((name) => name.includes('.od-pull-recovery-'))).toBe(false);
   });
+
+  it('keeps a mounted project subscribed after receiving a team update', async () => {
+    const fx = await fixture();
+    await mkdir(path.join(fx.liveDir, 'assets'));
+    await writeFile(path.join(fx.liveDir, 'assets', 'logo.svg'), '<svg/>');
+    const onFile = vi.fn();
+    const stream = subscribe(fx.root, 'project-1', onFile, { awaitWriteFinish: false });
+    try {
+      await stream.ready;
+      await promoteAuthorizedTeamProjectStage({
+        receipt: receipt(), liveDir: fx.liveDir, stageDir: fx.stageDir,
+        expectedStageIdentity: fx.stageIdentity, journalDir: fx.journalDir,
+        activeWorkspaceGeneration: 4,
+        getActiveWorkspaceSnapshot: () => ({ workspaceId: 'workspace-1', generation: 4 }),
+        expectedWorkspaceId: 'workspace-1',
+        isExpectedVersion: () => true, validateReceipt: () => undefined, commit: () => undefined,
+      });
+      expect(await readFile(path.join(fx.liveDir, 'index.html'), 'utf8')).toBe('new');
+      await writeFile(path.join(fx.liveDir, 'later.html'), 'later');
+      await vi.waitFor(() => expect(onFile).toHaveBeenCalledWith({
+        type: 'file-changed', path: 'later.html', kind: 'add',
+      }), { timeout: 8_000 });
+    } finally {
+      await stream.unsubscribe();
+    }
+  }, 20_000);
 
   it('keeps one complete live tree addressable at every async durability boundary', async () => {
     const fx = await fixture();

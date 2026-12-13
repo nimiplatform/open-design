@@ -1,6 +1,7 @@
 // @vitest-environment node
 
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,8 +95,7 @@ process.exit(1);
 `,
     'utf8',
   );
-  await chmod(path, 0o755);
-  return path;
+  return makeNodeFixtureExecutable(path);
 }
 
 async function expectStatus(

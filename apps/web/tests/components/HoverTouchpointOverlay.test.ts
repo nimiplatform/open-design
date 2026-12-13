@@ -232,6 +232,7 @@ describe("HoverTouchpointOverlay interaction boundary", () => {
 		}));
 		const [entry, layer] = Array.from(container.querySelectorAll<HTMLElement>("opend-touchpoint"));
 		await waitFor(() => expect(entry).not.toHaveAttribute("hidden"));
+		expect(entry).toHaveAttribute("aria-expanded", "false");
 		const action = document.createElement("button");
 		layer!.appendChild(action);
 		// Replay the browser's focusout/microtask/focusin order without making
@@ -252,6 +253,7 @@ describe("HoverTouchpointOverlay interaction boundary", () => {
 				fireEvent.blur(layer!, { relatedTarget });
 				await Promise.resolve();
 			});
+			expect(entry).toHaveAttribute("aria-expanded", "false");
 			expect(layer!.parentElement).toHaveAttribute("hidden");
 		}
 	});

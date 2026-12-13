@@ -22,7 +22,8 @@
  *      `~/.amr/config.json` resolution path.
  */
 
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -261,8 +262,7 @@ async function writeFakeVelaBin(root: string): Promise<string> {
   await mkdir(root, { recursive: true });
   const bin = join(root, 'vela');
   await writeFile(bin, FAKE_VELA_SCRIPT, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  return makeNodeFixtureExecutable(bin);
 }
 
 const PROMPT = 'Reply: HELLO';

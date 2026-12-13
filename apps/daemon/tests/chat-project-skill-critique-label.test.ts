@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -46,7 +47,7 @@ describe('project skill critique label —— 评审剧场已下线', () => {
     process.env.OD_NEXT_STRATEGY_ROLLOUT = 'off';
     fakeBinDir = await mkdtemp(join(tmpdir(), 'od-project-skill-critique-'));
     const fakeQwenPath = join(fakeBinDir, 'qwen');
-    await writeFile(
+    await writeNodeAgent(
       fakeQwenPath,
       `#!/usr/bin/env node
 process.stdin.resume();
@@ -72,7 +73,6 @@ process.stdout.write(\`<CRITIQUE_RUN version="1" maxRounds="3" threshold="8.0" s
 \`);
 setTimeout(() => process.exit(0), 250);
 `,
-      { mode: 0o755 },
     );
     process.env.PATH = `${fakeBinDir}${delimiter}${originalPath ?? ''}`;
 

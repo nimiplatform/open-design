@@ -114,6 +114,7 @@ async function stopServer(): Promise<void> {
       8_000,
     );
   }
+  (await import('../src/db.js')).closeDatabase();
 }
 
 async function fetchJson<T>(url: string): Promise<T> {

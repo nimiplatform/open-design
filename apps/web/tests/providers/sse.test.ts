@@ -2013,6 +2013,7 @@ describe('streamViaDaemon', () => {
 
   it('keeps the create-run request alive across browser-side stream aborts', async () => {
     const handlers = createDaemonHandlers();
+    const onRunCreated = vi.fn();
     const controller = new AbortController();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -2030,9 +2031,11 @@ describe('streamViaDaemon', () => {
       history: [{ id: '1', role: 'user', content: 'hello' }],
       systemPrompt: '',
       signal: controller.signal,
+      onRunCreated,
       handlers,
     });
 
+    expect(onRunCreated).toHaveBeenCalledWith('run-1');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledWith('/api/runs', expect.objectContaining({
       method: 'POST',
@@ -2043,6 +2046,9 @@ describe('streamViaDaemon', () => {
 
   it('cancels an accepted daemon run when explicit cancel happens during create-run', async () => {
     const handlers = createDaemonHandlers();
+    const onRunCreated = vi.fn();
+    const onRunStatus = vi.fn();
+    const onCancelOrigin = vi.fn();
     const streamController = new AbortController();
     const cancelController = new AbortController();
 
@@ -2053,7 +2059,7 @@ describe('streamViaDaemon', () => {
         streamController.abort();
         return jsonResponse({ runId: 'run-1' });
       }
-      if (url === '/api/runs/run-1/cancel') return jsonResponse({ ok: true });
+      if (url === '/api/runs/run-1/cancel') return jsonResponse({ run: { cancelOrigin: 'user_stop' } });
       throw new Error(`unexpected fetch ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2064,13 +2070,40 @@ describe('streamViaDaemon', () => {
       systemPrompt: '',
       signal: streamController.signal,
       cancelSignal: cancelController.signal,
+      onRunCreated,
+      onRunStatus,
+      onCancelOrigin,
       handlers,
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs', expect.objectContaining({ method: 'POST' }));
     expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/run-1/cancel', { method: 'POST' });
+    expect(onRunCreated).not.toHaveBeenCalled();
+    expect(onRunStatus).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onCancelOrigin).toHaveBeenCalledWith('user_stop'));
     expect(handlers.onDone).not.toHaveBeenCalled();
+    expect(handlers.onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit stop final if the pending create request fails', async () => {
+    const handlers = createDaemonHandlers();
+    const cancel = new AbortController();
+    const onRunStatus = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      cancel.abort();
+      return new Response('unavailable', { status: 503 });
+    }));
+    await streamViaDaemon({
+      agentId: 'mock',
+      history: [{ id: '1', role: 'user', content: 'hello' }],
+      systemPrompt: '',
+      signal: new AbortController().signal,
+      cancelSignal: cancel.signal,
+      handlers,
+      onRunStatus,
+    });
+    expect(onRunStatus).not.toHaveBeenCalled();
     expect(handlers.onError).not.toHaveBeenCalled();
   });
 

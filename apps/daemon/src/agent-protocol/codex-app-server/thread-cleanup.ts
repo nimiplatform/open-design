@@ -104,7 +104,10 @@ export async function cleanupClosedCodexThread(opts: CodexThreadCleanupOptions):
     }
 
     async function captureOwnedTree(): Promise<ProcessSnapshot[]> {
-      const snapshot = await captureProcessSnapshot({ timeoutMs: 500 });
+      // Cold Windows CIM queries can exceed 500ms. Keep the archive RPC
+      // deadline at 1.5s and leave room for escalation and close within the
+      // owner's 3s drain, even for the final post-timeout snapshot.
+      const snapshot = await captureProcessSnapshot({ timeoutMs: 1_000 });
       // The ChildProcess exit state fences the root identity across the async
       // query. A PID from a later snapshot alone is never ownership proof.
       if (knownProcesses.length === 0 && originalAlive()) {

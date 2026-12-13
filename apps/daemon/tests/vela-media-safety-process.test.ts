@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   VelaMediaError,
   renderVelaImage,
 } from '../src/media/vela.js';
+import { writeNodeAgent } from './helpers/node-agent.js';
 
 // The process boundary itself, with a real child process.
 //
@@ -24,11 +25,19 @@ import {
 let binDir: string;
 
 /** A stand-in `vela` that reproduces the real CLI's failure protocol. */
-function writeFakeVela(body: string): string {
-  const path = join(binDir, 'vela');
-  writeFileSync(path, body, 'utf8');
-  chmodSync(path, 0o755);
-  return path;
+function writeFakeVela(output: { stdout?: string; stderr?: string; exitCode?: number }): Promise<string> {
+  return writeNodeAgent(join(binDir, 'vela'), `#!${process.execPath}
+if (process.argv.slice(2).join(' ') === 'media models --json') {
+  console.log(JSON.stringify({ models: [{ kind: 'image', model: ${JSON.stringify(imageInput().model)} }] }));
+} else if (process.argv[2] === 'image' && process.argv[3] === 'gen') {
+  const { stdout, stderr, exitCode = 1 } = ${JSON.stringify(output)};
+  if (stdout) console.log(stdout);
+  if (stderr) console.error(stderr);
+  process.exitCode = exitCode;
+} else {
+  throw new Error('Unexpected test command');
+}
+`);
 }
 
 /** The task object the real CLI prints for a refused request. */
@@ -54,9 +63,9 @@ function imageInput(): Parameters<typeof renderVelaImage>[0] {
     prompt: 'a portrait of a specific living public figure',
     quality: undefined,
     resolution: undefined,
-    wireModel: undefined,
+    wireModel: 'seedream-5.0-pro',
     workspaceId: 'team-1',
-  } as unknown as Parameters<typeof renderVelaImage>[0];
+  };
 }
 
 beforeEach(() => {
@@ -69,13 +78,14 @@ afterEach(() => {
 
 describe('a real vela process that refuses and exits non-zero', () => {
 	it('preserves stderr separately from the exec error message', async () => {
-		const bin = writeFakeVela(
-			'#!/bin/sh\necho "Error: perform media request GET /api/v1/media/images/tasks/mit_process_timeout: operation timed out" >&2\nexit 1\n',
-		);
+		const bin = await writeFakeVela({
+			stderr: 'Error: perform media request GET /api/v1/media/images/tasks/mit_process_timeout: operation timed out',
+		});
 		const thrown = await runVelaCommand(['image', 'gen'], {
 			env: { ...process.env, VELA_BIN: bin },
 		}).catch((error: unknown) => error);
 
+		expect(thrown).toMatchObject({ code: 1 });
 		expect(velaCommandStderr(thrown)).toContain('mit_process_timeout');
 	});
 
@@ -89,9 +99,7 @@ describe('a real vela process that refuses and exits non-zero', () => {
 				message: 'sensitive_words_detected',
 			},
 		});
-		const bin = writeFakeVela(
-			`#!/bin/sh\ncat <<'JSON'\n${providerTask}\nJSON\nexit 1\n`,
-		);
+		const bin = await writeFakeVela({ stdout: providerTask });
 
 		const thrown = await renderVelaImage(imageInput(), (args, options) =>
 			runVelaCommand(args, { ...options, env: { ...process.env, VELA_BIN: bin } }),
@@ -105,9 +113,10 @@ describe('a real vela process that refuses and exits non-zero', () => {
   it('still yields the structured verdict, subject and all', async () => {
     // stdout carries the task; stderr carries the human line; exit is 1 --
     // exactly the real CLI's shape.
-    const bin = writeFakeVela(
-      `#!/bin/sh\ncat <<'JSON'\n${safetyTaskJson('prompt')}\nJSON\necho "image task mit_process_test failed: safety_rejection" >&2\nexit 1\n`,
-    );
+    const bin = await writeFakeVela({
+      stdout: safetyTaskJson('prompt'),
+      stderr: 'image task mit_process_test failed: safety_rejection',
+    });
 
     const thrown = await renderVelaImage(imageInput(), (args, options) =>
       runVelaCommand(args, { ...options, env: { ...process.env, VELA_BIN: bin } }),
@@ -121,9 +130,7 @@ describe('a real vela process that refuses and exits non-zero', () => {
   });
 
   it('reports no subject when the supplier proved none', async () => {
-    const bin = writeFakeVela(
-      `#!/bin/sh\ncat <<'JSON'\n${safetyTaskJson()}\nJSON\nexit 1\n`,
-    );
+    const bin = await writeFakeVela({ stdout: safetyTaskJson() });
 
     const thrown = await renderVelaImage(imageInput(), (args, options) =>
       runVelaCommand(args, { ...options, env: { ...process.env, VELA_BIN: bin } }),
@@ -136,9 +143,10 @@ describe('a real vela process that refuses and exits non-zero', () => {
   // The negative half at the same boundary: a CLI that dies before producing
   // any task must not acquire a policy verdict from nowhere.
   it('leaves a crash with no task output as an ordinary failure', async () => {
-    const bin = writeFakeVela(
-      `#!/bin/sh\necho "vela: could not reach the control plane" >&2\nexit 3\n`,
-    );
+    const bin = await writeFakeVela({
+      stderr: 'vela: could not reach the control plane',
+      exitCode: 3,
+    });
 
     const thrown = await renderVelaImage(imageInput(), (args, options) =>
       runVelaCommand(args, { ...options, env: { ...process.env, VELA_BIN: bin } }),
@@ -146,5 +154,7 @@ describe('a real vela process that refuses and exits non-zero', () => {
 
     expect(thrown).not.toBeInstanceOf(VelaMediaError);
     expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).toMatchObject({ code: 3 });
+    expect(velaCommandStderr(thrown)).toContain('could not reach the control plane');
   });
 });

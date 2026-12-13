@@ -2,7 +2,8 @@
 // execute OD Next without receiving an unsupported startup argument.
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -60,7 +61,7 @@ describe('OD Next admission vs advertised CLI capabilities', () => {
 
 async function writeUnadvertisedClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('claude-code 2.1.233 (Claude Code)'); process.exit(0); }
 if (process.argv.includes('--help')) { console.log('Usage: claude -p [--include-partial-messages] [--add-dir DIR]'); process.exit(0); }
@@ -71,9 +72,7 @@ W({ type: 'assistant', message: { id: 'm_done', content: [
   { type: 'text', text: 'Done.' },
 ], stop_reason: 'end_turn' } });
 process.exit(0);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

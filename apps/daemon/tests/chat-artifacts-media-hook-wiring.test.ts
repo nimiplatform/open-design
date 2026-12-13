@@ -22,11 +22,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
+import { callDesignHost } from '../src/nimi-host-client.js';
 import { startServer } from '../src/server.js';
 import { closeDatabase, openDatabase } from '../src/db.js';
 import { createChatArtifactBlobStore } from '../src/chat-artifacts/blob-store.js';
 
+vi.mock('../src/nimi-host-client.js', () => ({ callDesignHost: vi.fn() }));
+
 const projectId = 'proj-media-hook-wiring';
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('media generation freezes provider bytes through the route hook', () => {
   let server: http.Server;
@@ -34,10 +39,8 @@ describe('media generation freezes provider bytes through the route hook', () =>
   let dataDir: string;
 
   beforeAll(async () => {
-    // The unintegrated-provider branch renders deterministic local bytes with
-    // no network call, which is exactly what this test needs: real bytes from
-    // the real generator, no provider credentials, no flake.
-    vi.stubEnv('OD_MEDIA_ALLOW_STUBS', '1');
+    // Keep the actual tool path, file write, capture hook and blob store.
+    vi.mocked(callDesignHost).mockResolvedValueOnce({ mime: 'image/png', base64: png });
     const started = (await startServer({ port: 0, returnServer: true })) as {
       url: string;
       server: http.Server;
@@ -57,7 +60,7 @@ describe('media generation freezes provider bytes through the route hook', () =>
   afterAll(async () => {
     await new Promise<void>((resolve) => server?.close(() => resolve()));
     closeDatabase();
-    vi.unstubAllEnvs();
+    vi.mocked(callDesignHost).mockReset();
   });
 
   it('stores the exact bytes the provider produced, not whatever later takes the path', async () => {
@@ -66,7 +69,7 @@ describe('media generation freezes provider bytes through the route hook', () =>
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         surface: 'image',
-        model: 'midjourney-v7',
+        model: DESIGN_MEDIA_SLOTS.image.id,
         prompt: 'a guardrail',
         output: 'hero.png',
       }),
@@ -90,7 +93,9 @@ describe('media generation freezes provider bytes through the route hook', () =>
 
     const workspaceFile = path.join(dataDir, 'projects', projectId, 'hero.png');
     const providerBytes = await readFile(workspaceFile);
-    expect(providerBytes.byteLength).toBeGreaterThan(0);
+    expect(callDesignHost).toHaveBeenCalledWith('media.generate',
+      expect.objectContaining({ surface: 'image', prompt: 'a guardrail' }), expect.any(AbortSignal));
+    expect(providerBytes).toEqual(Buffer.from(png, 'base64'));
 
     // The workspace moves on. This is the exact event the snapshot exists for.
     const overwritten = Buffer.from('a-completely-different-later-image', 'utf8');

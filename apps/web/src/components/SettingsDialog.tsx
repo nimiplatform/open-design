@@ -4823,15 +4823,17 @@ export function SettingsDialog({
                 </div>
                 <ExportDiagnosticsRow />
               </div>
-              <div className="settings-about-diagnostics">
-                <div className="settings-about-diagnostics-text">
-                  <h4>{t('settings.resetOnboarding')}</h4>
-                  <p className="hint">{t('settings.resetOnboardingDesc')}</p>
+              {cfg.agentId !== 'nimi' && onResetOnboarding ? (
+                <div className="settings-about-diagnostics">
+                  <div className="settings-about-diagnostics-text">
+                    <h4>{t('settings.resetOnboarding')}</h4>
+                    <p className="hint">{t('settings.resetOnboardingDesc')}</p>
+                  </div>
+                  <Button onClick={handleResetOnboarding}>
+                    {t('settings.resetOnboardingButton')}
+                  </Button>
                 </div>
-                <Button onClick={handleResetOnboarding}>
-                  {t('settings.resetOnboardingButton')}
-                </Button>
-              </div>
+              ) : null}
             </section>
           ) : null}
 

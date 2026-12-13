@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import {
   reportRunCompletedFromDaemon,
 } from '../src/langfuse-bridge.js';
 import { buildPromptStackTelemetry } from '../src/prompt-telemetry.js';
-import { readObjectEvidence } from '../src/services/evidence-delivery.js';
+import { evidenceStore, readObjectEvidence } from '../src/services/evidence-delivery.js';
 import { taskTraceReceipts } from '../src/observability/task-telemetry-receipt.js';
 
 interface FakeMessage {
@@ -623,9 +624,15 @@ describe('langfuse-bridge.reportRunCompletedFromDaemon', () => {
     else process.env.OPEN_DESIGN_TELEMETRY_RELAY_URL = telemetryRelayUrl;
     if (objectRelayUrl === undefined) delete process.env.OPEN_DESIGN_OBJECT_RELAY_URL;
     else process.env.OPEN_DESIGN_OBJECT_RELAY_URL = objectRelayUrl;
-    await rm(dataDir, { recursive: true, force: true });
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
+    try {
+      if (existsSync(path.join(dataDir, 'telemetry', 'outbox.sqlite'))) {
+        (await evidenceStore(dataDir)).close();
+      }
+      await rm(dataDir, { recursive: true, force: true });
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
   });
 
   async function writeAppCfg(cfg: Record<string, unknown>) {

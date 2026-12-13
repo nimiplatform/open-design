@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -76,6 +77,7 @@ describe('successful run deliverable syntax finalizer (HTTP)', () => {
       current.server.closeIdleConnections?.();
       await new Promise<void>((resolve) => current.server.close(() => resolve()));
     }
+    (await import('../src/db.js')).closeDatabase();
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
     if (binDir) await rm(binDir, { recursive: true, force: true });
     dataDir = null;
@@ -201,7 +203,7 @@ async function writeBrokenHtmlClaude(dir: string): Promise<string> {
 
 async function writeHtmlClaude(dir: string, content: string, name: string, exitCode = 0): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-syntax-finalizer'); process.exit(0); }
@@ -222,9 +224,7 @@ W({ type: 'user', message: { content: [{
 W({ type: 'assistant', message: { id: 'final', content: [{ type: 'text', text: 'Done' }], stop_reason: 'end_turn' } });
 W({ type: 'result', subtype: ${JSON.stringify(exitCode ? 'error_during_execution' : 'success')}, is_error: ${exitCode !== 0}, session_id: 'syntax-finalizer-session', stop_reason: 'end_turn', usage: { input_tokens: 2, output_tokens: 1 }, duration_ms: 10 });
 process.exitCode = ${exitCode};
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, claudeBin: string): Promise<void> {

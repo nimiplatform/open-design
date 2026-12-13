@@ -20,7 +20,9 @@
 
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,7 +62,7 @@ describe('POST /api/runs/:id/steer', () => {
       await new Promise<void>((resolve) => started?.server.close(() => resolve()));
     }
     started = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
+    if (binDir) await removeFakeAgent(binDir);
     binDir = null;
     for (const [key, value] of Object.entries(originalEnv)) {
       if (value === undefined) delete process.env[key];
@@ -231,7 +233,7 @@ async function writeSteerableClaude(
   sinkPath: string,
 ): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 function w(s) { fs.writeSync(1, s); }
 if (process.argv.includes('--version')) { w('claude-code 1.0.0-b11-steer\\n'); process.exit(0); }
@@ -288,10 +290,9 @@ process.stdin.on('data', (chunk) => {
   }
 });
 // Never finish on our own: the test drives the ending through the steer.
+${holdTestAgent}
 setTimeout(() => process.exit(0), 40000);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 /**
@@ -302,7 +303,7 @@ setTimeout(() => process.exit(0), 40000);
  */
 async function writeIdleCodex(dir: string, name: string, readyPath: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { fs.writeSync(1, 'codex-cli 0.0.0-b11\\n'); process.exit(0); }
 if (process.argv.includes('--help')) { fs.writeSync(1, 'Usage: codex exec\\n'); process.exit(0); }
@@ -310,10 +311,9 @@ if (process.argv.includes('login')) { fs.writeSync(1, 'Logged in\\n'); process.e
 process.stdin.resume();
 process.stdin.on('data', () => {});
 fs.writeFileSync(${JSON.stringify(readyPath)}, 'ready');
+${holdTestAgent}
 setTimeout(() => process.exit(0), 40000);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, agentEnv: Record<string, string>): Promise<void> {

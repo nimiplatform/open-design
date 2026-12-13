@@ -1,27 +1,17 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { closeDatabase } from '../src/db.js';
 import { startServer } from '../src/server.js';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { removeFakeAgent } from './helpers/stalled-agent.js';
 
-// Red spec: a same-run retry must not orphan the failed attempt's descendant
-// processes.
-//
-// The daemon spawns agent CLIs detached (process-group leader) and captures
-// run.processGroupId precisely so teardown can signal the WHOLE group — the
-// cancel path does this (runs.ts signalChildProcess: process.kill(-pgid)).
-// But tearDownAttemptForRetry (server.ts) only calls run.child.kill('SIGTERM')
-// on the direct child. Any grandchild the CLI spawned (MCP servers, tool
-// subprocesses, internal runners) survives, reparented to PID 1, and keeps
-// running forever. Every watchdog-triggered same-run retry leaks exactly one
-// such orphan; a 20-run live loop against a real daemon leaked 20/20.
-// The forced-shutdown escalation timers cannot save this: the old child's
-// close handler clears them (clearForcedChildShutdown), and even when they
-// fire, signalChildProcess bails on the childHasExited(child) guard because
-// the direct child is already dead — so the group signal is never sent.
+// A same-run retry must reap the failed attempt's entire POSIX process
+// group or Windows process tree. Killing just the CLI leaves its tools alive.
 
 type StartedServer = {
   url: string;
@@ -40,20 +30,15 @@ describe('same-run retry orphaned process group', () => {
   const originalEnv = snapshotEnv();
   let started: StartedServer | null = null;
   let binDir: string | null = null;
-  let leakedPids: number[] = [];
 
   afterEach(async () => {
-    // Never leave test orphans behind, pass or fail.
-    for (const pid of leakedPids) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
-    }
-    leakedPids = [];
     await Promise.resolve(started?.shutdown?.());
     if (started?.server) {
       await new Promise<void>((resolve) => started?.server.close(() => resolve()));
     }
     started = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
+    closeDatabase();
+    if (binDir) await removeFakeAgent(binDir);
     binDir = null;
     restoreEnv(originalEnv);
   });
@@ -89,13 +74,9 @@ describe('same-run retry orphaned process group', () => {
     // The failed attempt spawned one descendant inside its process group.
     const grandchildPid = Number((await readFile(grandchildPidPath, 'utf8')).trim());
     expect(Number.isInteger(grandchildPid)).toBe(true);
-    leakedPids.push(grandchildPid);
+    expect(grandchildPid).toBeGreaterThan(0);
 
-    // Teardown of the failed attempt must take its whole process group with
-    // it (the cancel path already does: process.kill(-pgid)). Poll so a
-    // correct implementation passes as soon as the group signal lands; on
-    // buggy main the grandchild is still alive (reparented to PID 1) long
-    // after the run finished.
+    // Observe the real descendant before afterEach removes the fixture.
     const dead = await waitForProcessExit(grandchildPid, 3_000);
     expect(
       dead,
@@ -112,11 +93,25 @@ async function writeOrphaningClaude(
   const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const grandchildPidPath = path.join(dir, `${name}-grandchild-pid`);
-  await writeFile(bin, `#!/usr/bin/env node
+  // Watch only Vitest and the fixture marker. Watching the launcher or CLI
+  // would hide a leaked descendant when the daemon kills just its parent.
+  const holdUntilCleanup = `{
+    const fs = require('node:fs');
+    const marker = ${JSON.stringify(bin)} + '.waiting-' + process.pid;
+    fs.writeFileSync(marker, '');
+    setInterval(() => {
+      if (!fs.existsSync(marker)) process.exit(1);
+      try { process.kill(${process.pid}, 0); } catch (error) {
+        if (error.code === 'ESRCH') process.exit(1);
+      }
+    }, 100);
+  }`;
+  const descendant = `${holdUntilCleanup}
+require('node:fs').writeFileSync(${JSON.stringify(grandchildPidPath)}, String(process.pid));`;
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const counterPath = ${JSON.stringify(counterPath)};
-const grandchildPidPath = ${JSON.stringify(grandchildPidPath)};
 if (process.argv.includes('--version')) { fs.writeSync(1, 'claude-code 1.0.0-orphan\\n'); process.exit(0); }
 if (process.argv.includes('--help')) { fs.writeSync(1, 'Usage: claude -p\\n'); process.exit(0); }
 // Auxiliary daemon invocations (memory extraction / title generation) must
@@ -129,15 +124,10 @@ let attempts = 0;
 try { attempts = Number(fs.readFileSync(counterPath, 'utf8')) || 0; } catch {}
 fs.writeFileSync(counterPath, String(attempts + 1));
 if (attempts === 0) {
-  // First attempt: spawn a long-lived descendant in OUR process group (we are
-  // the group leader because the daemon spawns agents detached), record its
-  // PID, then silent-stall so the inactivity watchdog fails this attempt as a
-  // retryable first-token stall. The watchdog's SIGTERM kills us (default
-  // node behavior); a correct teardown also signals our process group and
-  // takes the descendant with us.
-  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  fs.writeFileSync(grandchildPidPath, String(grandchild.pid));
-  setTimeout(() => process.exit(0), 120000);
+  // Inherit this attempt's process group. The descendant records its own
+  // PID once running, then both processes stall until the watchdog fires.
+  spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+  ${holdUntilCleanup}
 } else {
   fs.writeSync(1, JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-orphan-test' }) + '\\n');
   fs.writeSync(1, JSON.stringify({
@@ -146,17 +136,17 @@ if (attempts === 0) {
   }) + '\\n');
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, grandchildPidPath };
+`);
+  return { bin: executable, grandchildPidPath };
 }
 
 function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
   }
 }
 

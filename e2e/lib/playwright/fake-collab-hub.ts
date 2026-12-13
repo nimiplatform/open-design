@@ -1,4 +1,5 @@
-import { chmod, cp, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '../node-fixture.ts';
 import type { CommentFileFact, CommentFileMutation, CommentFileState } from '@open-design/contracts';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -432,8 +433,7 @@ export async function startFakeCollabHub(options: {
     requestLog,
     writeVelaBin: async (path, loginIdentity) => {
       await writeFile(path, fakeVelaScript(loginIdentity), 'utf8');
-      await chmod(path, 0o755);
-      return path;
+      return makeNodeFixtureExecutable(path);
     },
     waitForCommand: (predicate, timeoutMs = 15_000) =>
       waitForLog(commandLog, predicate, timeoutMs, 'Vela command'),

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -80,83 +81,78 @@ function writeFakePlaywrightCli(file: string) {
   chmodSync(file, 0o755);
 }
 
-function runHtmlPptRenderWithFakePlaywright(options: { screenshotExitCode?: number } = {}) {
-  const root = fresh();
-  const html = path.join(root, 'deck.html');
-  const out = path.join(root, 'deck.png');
-  const log = path.join(root, 'playwright.log');
-  const fakePlaywright = path.join(root, 'fake-playwright.sh');
-  writeFileSync(
-    html,
-    '<!doctype html><html><body><section class="slide">Slide</section></body></html>',
-  );
-  writeFakePlaywrightCli(fakePlaywright);
-
-  const result = spawnSync(
-    path.join(designTemplatesRoot, 'html-ppt', 'scripts', 'render.sh'),
-    [html, '1', out],
-    {
-      cwd: root,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PLAYWRIGHT_CLI: fakePlaywright,
-        PLAYWRIGHT_CALL_LOG: log,
-        FAKE_PLAYWRIGHT_SCREENSHOT_EXIT: String(options.screenshotExitCode ?? 0),
-      },
-    },
-  );
-  const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
-  return { calls, result, root };
+function renderBash(): string {
+  if (process.platform !== 'win32') return 'bash';
+  // Windows' bare bash.exe can be a WSL launcher. Git Bash can use the
+  // temporary checkout and the same relative paths as the POSIX test.
+  const roots = (process.env.PATH ?? '').split(path.delimiter)
+    .filter((dir) => dir && existsSync(path.join(dir, 'git.exe')))
+    .map((dir) => path.dirname(dir));
+  if (process.env.ProgramFiles) roots.push(path.join(process.env.ProgramFiles, 'Git'));
+  const bash = roots.map((dir) => path.join(dir, 'usr', 'bin', 'bash.exe')).find(existsSync);
+  if (!bash) throw new Error('The html-ppt render test requires Git Bash on Windows');
+  return bash;
 }
 
-function runHtmlPptRenderWithLocalPlaywrightFromOutsideCwd() {
+function runHtmlPptRenderWithFakePlaywright(
+  options: { screenshotExitCode?: number; localFromOutsideCwd?: boolean } = {},
+) {
+  const bash = renderBash();
   const root = fresh();
+  const cwd = options.localFromOutsideCwd ? path.join(root, 'outside') : root;
   const repo = path.join(root, 'repo');
   const script = path.join(repo, 'design-templates', 'html-ppt', 'scripts', 'render.sh');
   const localPlaywright = path.join(repo, 'node_modules', '.bin', 'playwright');
-  const fakeBin = path.join(root, 'bin');
-  const fakeNpx = path.join(fakeBin, 'npx');
-  const outsideCwd = path.join(root, 'outside');
+  const fakeBin = path.join(cwd, 'bin');
   const html = path.join(root, 'input', 'deck.html');
   const out = path.join(root, 'deck.png');
   const log = path.join(root, 'playwright.log');
+  const bashPath = (file: string) => path.relative(cwd, file).split(path.sep).join('/');
 
   mkdirSync(path.dirname(script), { recursive: true });
   mkdirSync(path.dirname(localPlaywright), { recursive: true });
   mkdirSync(path.dirname(html), { recursive: true });
   mkdirSync(fakeBin, { recursive: true });
-  mkdirSync(outsideCwd, { recursive: true });
   copyFileSync(path.join(designTemplatesRoot, 'html-ppt', 'scripts', 'render.sh'), script);
-  chmodSync(script, 0o755);
-  writeFakePlaywrightCli(localPlaywright);
-  writeFileSync(
-    fakeNpx,
-    [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      'printf "npx %s\\n" "$*" >> "$PLAYWRIGHT_CALL_LOG"',
-      'exit 66',
-      '',
-    ].join('\n'),
-  );
-  chmodSync(fakeNpx, 0o755);
-  writeFileSync(
-    html,
-    '<!doctype html><html><body><section class="slide">Slide</section></body></html>',
-  );
+  writeFileSync(html, '<!doctype html><html><body><section class="slide">Slide</section></body></html>');
+  writeFileSync(log, '');
 
-  const result = spawnSync(script, [html, '1', out], {
-    cwd: outsideCwd,
+  // Block downloads and any unexpected fallback to a different CLI.
+  const rejectCli = [
+    '#!/usr/bin/env bash',
+    'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$PLAYWRIGHT_CALL_LOG"',
+    'exit 66',
+    '',
+  ].join('\n');
+  for (const name of ['npx', 'playwright']) {
+    writeFileSync(path.join(fakeBin, name), rejectCli, { mode: 0o755 });
+  }
+  if (options.localFromOutsideCwd) {
+    writeFakePlaywrightCli(localPlaywright);
+  } else {
+    writeFileSync(localPlaywright, rejectCli, { mode: 0o755 });
+    writeFakePlaywrightCli(path.join(cwd, 'fake-playwright'));
+  }
+
+  const result = spawnSync(bash, [
+    '--noprofile', '--norc', '-c',
+    'export PATH="$PWD/bin:/usr/bin:/bin"; exec bash "$@"',
+    'html-ppt', bashPath(script), bashPath(html), '1', bashPath(out),
+  ], {
+    cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
-      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
-      PLAYWRIGHT_CALL_LOG: log,
+      ...(options.localFromOutsideCwd ? {} : { PLAYWRIGHT_CLI: './fake-playwright' }),
+      PLAYWRIGHT_CALL_LOG: bashPath(log),
+      FAKE_PLAYWRIGHT_SCREENSHOT_EXIT: String(options.screenshotExitCode ?? 0),
     },
   });
+  if (result.error) {
+    rmSync(root, { recursive: true, force: true });
+    throw result.error;
+  }
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
-  return { calls, result, root };
+  return { calls, result, root, out };
 }
 
 function writeSkill(
@@ -328,6 +324,7 @@ describe('listSkills', () => {
     const success = runHtmlPptRenderWithFakePlaywright();
     try {
       expect(success.result.status, success.result.stderr).toBe(0);
+      expect(readFileSync(success.out, 'utf8')).toBe('png');
       expect(success.calls[0]).toBe('install chromium');
       expect(success.calls.filter((call) => call.startsWith('screenshot '))).toHaveLength(1);
       expect(success.calls.join('\n')).not.toContain('/Applications/Google Chrome.app');
@@ -337,9 +334,10 @@ describe('listSkills', () => {
       rmSync(success.root, { recursive: true, force: true });
     }
 
-    const outsideCwd = runHtmlPptRenderWithLocalPlaywrightFromOutsideCwd();
+    const outsideCwd = runHtmlPptRenderWithFakePlaywright({ localFromOutsideCwd: true });
     try {
       expect(outsideCwd.result.status, outsideCwd.result.stderr).toBe(0);
+      expect(readFileSync(outsideCwd.out, 'utf8')).toBe('png');
       expect(outsideCwd.calls[0]).toBe('install chromium');
       expect(outsideCwd.calls.filter((call) => call.startsWith('screenshot '))).toHaveLength(1);
       expect(outsideCwd.calls.some((call) => call.startsWith('npx '))).toBe(false);
@@ -349,7 +347,8 @@ describe('listSkills', () => {
 
     const failure = runHtmlPptRenderWithFakePlaywright({ screenshotExitCode: 23 });
     try {
-      expect(failure.result.status).not.toBe(0);
+      expect(failure.result.status, failure.result.stderr).toBe(1);
+      expect(existsSync(failure.out)).toBe(false);
       expect(failure.result.stderr).toContain(
         'not retrying and not falling back to system Google Chrome',
       );

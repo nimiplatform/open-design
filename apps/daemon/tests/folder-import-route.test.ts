@@ -977,11 +977,8 @@ describe('POST /api/import/folder', () => {
   it('refuses archive root that resolves outside the imported folder', async () => {
     const real = makeFolder();
     await writeFile(path.join(real, 'index.html'), '<!doctype html>');
-    try {
-      symlinkSync('/etc', path.join(real, 'docs'));
-    } catch {
-      return;
-    }
+    const outside = makeFolder();
+    symlinkSync(outside, path.join(real, 'docs'), 'dir');
     const importResp = await importFolder({ baseDir: real });
     const { project } = (await importResp.json()) as { project: { id: string } };
     const archive = await fetch(
@@ -1082,13 +1079,9 @@ describe('POST /api/import/folder', () => {
   it('refuses raw reads through a descendant symlink that escapes the folder', async () => {
     const real = makeFolder();
     await mkdir(path.join(real, 'assets'));
-    // Point a symlink at /etc/hosts (always exists, harmless to read,
-    // but unambiguously outside the imported folder).
-    try {
-      symlinkSync('/etc/hosts', path.join(real, 'assets', 'leak.txt'));
-    } catch {
-      return;
-    }
+    const outside = path.join(makeFolder(), 'outside.txt');
+    await writeFile(outside, 'must not be served');
+    symlinkSync(outside, path.join(real, 'assets', 'leak.txt'), 'file');
     const importResp = await importFolder({ baseDir: real });
     expect(importResp.status).toBe(200);
     const { project } = (await importResp.json()) as { project: { id: string } };

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { extname, relative } from 'node:path';
+import { extname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -101,7 +101,7 @@ function ladderViolations(file: string): string[] {
 
 describe('product UI font-weight normalization', () => {
   const files = styleRoots.flatMap(cssFiles);
-  const isPending = (file: string) => pendingNormalization.has(relative(repoRoot, file));
+  const isPending = (file: string) => pendingNormalization.has(relative(repoRoot, file).split(sep).join('/'));
 
   it('defaults unspecified text and buttons to the 600 step', () => {
     const baseCss = withoutFontFaces(

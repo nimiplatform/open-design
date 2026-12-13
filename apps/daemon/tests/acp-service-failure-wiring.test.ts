@@ -1,13 +1,12 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { startServer } from '../src/server.js';
+import { isolatedAgentPath, writeAcpCliShim } from './helpers/node-agent.js';
 
 // Wiring coverage for the model-service failure classes on the ACP/JSON-RPC
 // path, driven through the FULL server run cycle rather than the pure helper.
@@ -75,9 +74,6 @@ type PersistedMessage = {
   role: string;
   events?: PersistedStatusEvent[];
 };
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_ACP_CLI = path.join(HERE, 'fixtures', 'fake-acp-handshake-cli.mjs');
 
 /**
  * A non-AMR ACP runtime on purpose. AMR's own account-failure branch runs
@@ -260,45 +256,6 @@ describe('ACP model-service failure classes — server wiring', () => {
   });
 });
 
-async function writeAcpCliShim(
-  dir: string,
-  name: string,
-  opts: {
-    logPath: string;
-    cliVersion: string;
-    retryable?: boolean;
-    errorMessage?: string;
-    promptErrorMessage?: string;
-    promptErrorRetryable?: boolean;
-  },
-): Promise<string> {
-  const bin = path.join(dir, name);
-  const lines = [
-    '#!/bin/sh',
-    `export FAKE_ACP_INVOCATION_LOG=${JSON.stringify(opts.logPath)}`,
-    `export FAKE_ACP_CLI_VERSION=${JSON.stringify(opts.cliVersion)}`,
-  ];
-  if (opts.errorMessage) {
-    lines.push(
-      `export FAKE_ACP_SESSION_NEW_ERROR_MESSAGE=${JSON.stringify(opts.errorMessage)}`,
-    );
-  }
-  if (opts.retryable) lines.push('export FAKE_ACP_SESSION_NEW_ERROR_RETRYABLE=1');
-  if (opts.promptErrorMessage) {
-    lines.push(
-      `export FAKE_ACP_PROMPT_ERROR_MESSAGE=${JSON.stringify(opts.promptErrorMessage)}`,
-    );
-  }
-  if (opts.promptErrorRetryable) lines.push('export FAKE_ACP_PROMPT_ERROR_RETRYABLE=1');
-  lines.push(
-    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_ACP_CLI)} "$@"`,
-    '',
-  );
-  await writeFile(bin, lines.join('\n'), 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
-}
-
 /** Warms the daemon-lifetime `--version` probe cache. */
 async function detectAgents(url: string): Promise<void> {
   const response = await fetch(`${url}/api/agents`);
@@ -313,7 +270,7 @@ async function detectAgents(url: string): Promise<void> {
  */
 function isolateAgentDetection(dir: string, homeDir: string): void {
   process.env.OD_AGENT_HOME = homeDir;
-  process.env.PATH = [dir, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter);
+  process.env.PATH = isolatedAgentPath(dir);
 }
 
 /**

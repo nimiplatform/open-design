@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2uoAAAAASUVORK5CYII=';
 const VIDEO_BASE64 = Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]).toString('base64');
@@ -12,79 +13,32 @@ const OPENAI_ENV_KEYS = [
   'OPENAI_API_KEY',
   'AZURE_API_KEY',
   'AZURE_OPENAI_API_KEY',
+  'OD_IMAGEROUTER_API_KEY',
+  'IMAGEROUTER_API_KEY',
+  'OD_CUSTOM_IMAGE_API_KEY',
+  'CUSTOM_IMAGE_API_KEY',
 ];
 
-describe('OpenAI-compatible media providers', () => {
+describe('OpenAI-compatible media adapters', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalImageRouterKey = process.env.OD_IMAGEROUTER_API_KEY;
-  const originalCustomImageKey = process.env.OD_CUSTOM_IMAGE_API_KEY;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
-  const originalEnvAliases = process.env.OD_MEDIA_MODEL_ALIASES;
-  const originalAllowStubs = process.env.OD_MEDIA_ALLOW_STUBS;
-  const originalOpenAIEnv = Object.fromEntries(
-    OPENAI_ENV_KEYS.map((key) => [key, process.env[key]]),
-  );
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-openai-compatible-media-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_IMAGEROUTER_API_KEY;
-    delete process.env.OD_CUSTOM_IMAGE_API_KEY;
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    delete process.env.OD_MEDIA_MODEL_ALIASES;
-    delete process.env.OD_MEDIA_ALLOW_STUBS;
-    for (const key of OPENAI_ENV_KEYS) {
-      delete process.env[key];
-    }
+    for (const key of OPENAI_ENV_KEYS) vi.stubEnv(key, undefined);
+    return setupMediaAdapter(projectRoot, [
+      { surface: 'image', provider: 'custom-image', ids: ['custom-image'] },
+      { surface: 'image', provider: 'openai', ids: ['gpt-image-2'] },
+      { surface: 'image', provider: 'imagerouter', ids: ['openai/gpt-image-2'] },
+      { surface: 'video', provider: 'imagerouter', ids: ['xAI/grok-imagine-video'] },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    vi.unstubAllGlobals();
-    if (originalImageRouterKey == null) {
-      delete process.env.OD_IMAGEROUTER_API_KEY;
-    } else {
-      process.env.OD_IMAGEROUTER_API_KEY = originalImageRouterKey;
-    }
-    if (originalCustomImageKey == null) {
-      delete process.env.OD_CUSTOM_IMAGE_API_KEY;
-    } else {
-      process.env.OD_CUSTOM_IMAGE_API_KEY = originalCustomImageKey;
-    }
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    if (originalEnvAliases == null) {
-      delete process.env.OD_MEDIA_MODEL_ALIASES;
-    } else {
-      process.env.OD_MEDIA_MODEL_ALIASES = originalEnvAliases;
-    }
-    if (originalAllowStubs == null) {
-      delete process.env.OD_MEDIA_ALLOW_STUBS;
-    } else {
-      process.env.OD_MEDIA_ALLOW_STUBS = originalAllowStubs;
-    }
-    for (const key of OPENAI_ENV_KEYS) {
-      if (originalOpenAIEnv[key] == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = originalOpenAIEnv[key];
-      }
-    }
     await rm(root, { recursive: true, force: true });
   });
 

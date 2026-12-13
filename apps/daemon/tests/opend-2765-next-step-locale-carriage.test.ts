@@ -18,7 +18,8 @@
  */
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -50,7 +51,7 @@ describe('OPEND-2765 下一步引导跟随运行 locale', () => {
     capturePath = join(binDir, 'prompt.txt');
     process.env.OD_CAPTURE_PROMPT_PATH = capturePath;
     const bin = join(binDir, 'opencode');
-    await writeFile(
+    await writeNodeAgent(
       bin,
       `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -62,9 +63,7 @@ process.stdin.on('end', () => {
   console.log(JSON.stringify({ type: 'text', part: { text: '好了。' } }));
 });
 `,
-      'utf8',
     );
-    await chmod(bin, 0o755);
     process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`;
 
     const { startServer } = await import('../src/server.js');

@@ -432,7 +432,7 @@ export function HoverTouchpointOverlay({
 			class: styles.entry,
 			hidden: ready ? undefined : true,
 			tabIndex: 0,
-			"aria-expanded": open,
+			"aria-expanded": open ? "true" : "false",
 			"aria-haspopup": "dialog",
 			onPointerEnter: openHover,
 			onPointerLeave: (event: React.PointerEvent) => {

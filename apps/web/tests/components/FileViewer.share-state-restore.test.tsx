@@ -6,6 +6,7 @@ import type { ComponentProps } from 'react';
 import { buildWorkspacePermissions, buildWorkspaceSeatSummary, type WorkspaceCollabContext } from '@open-design/contracts';
 import { FileViewer } from '../../src/components/FileViewer';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
+import { previewResponse } from '../helpers/project-preview';
 
 const publication = { url: 'https://viewer.example.test/artifact/proj/stable', slug: 'stable', fileName: 'index.html' };
 const context: WorkspaceCollabContext = {
@@ -36,6 +37,8 @@ function tree(next = props, workspace = context) {
 }
 function route(read: () => Response | Promise<Response>) {
   const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const preview = previewResponse(input);
+    if (preview) return preview;
     const url = String(input);
     if (url.includes('localOnly')) return Response.json({ freshness: 'current' });
     if (url.includes('/publish-public')) {
@@ -156,6 +159,8 @@ it.each([false, true])('publishes only B after switching from shared A (B reject
   const copy = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const preview = previewResponse(input);
+    if (preview) return preview;
     const url = String(input);
     const isB = url.includes('/files/other.html/');
     if (url.includes('localOnly')) return Response.json({ freshness: 'current' });

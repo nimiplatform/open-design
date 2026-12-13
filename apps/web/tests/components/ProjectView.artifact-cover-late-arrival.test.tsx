@@ -47,6 +47,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectView } from '../../src/components/ProjectView';
+import { previewResponse } from '../helpers/project-preview';
 import { useProjectFileEvents, type ProjectEvent } from '../../src/providers/project-events';
 import type { ChatMessage } from '../../src/types';
 
@@ -55,7 +56,7 @@ const CONVERSATION_ID = 'conv-1';
 const MESSAGE_ID = 'msg-1';
 const ARTIFACT = 'opendesign-seed-pitch.html';
 const COVER_URL = `/api/projects/${PROJECT_ID}/chat-artifact-snapshots/snap-1/thumbnail`;
-const RAW_URL = `/api/projects/${PROJECT_ID}/raw/${ARTIFACT}`;
+const PREVIEW_URL = new URL(`/api/projects/${PROJECT_ID}/preview/scope-live/${ARTIFACT}`, window.location.origin).href;
 
 const listConversations = vi.fn();
 const listMessages = vi.fn();
@@ -253,7 +254,7 @@ function renderProjectView() {
 /** 让 HTML 降级支那道 HEAD 探测**通过** —— 见文件头的假绿说明。 */
 function stubHeadProbeAsReachable() {
   vi.spyOn(globalThis, 'fetch').mockImplementation(
-    async () => new Response('', { status: 200 }),
+    async (input) => previewResponse(input) ?? new Response('', { status: 200 }),
   );
 }
 
@@ -387,7 +388,7 @@ describe('封面在终止帧之后才落地时,卡面必须自己换成快照', 
       expect(found, '没有当轮快照时,卡面应当是 live iframe(§6.4 降级支)').toBeTruthy();
       return found!;
     }, { timeout: 2_000 });
-    expect(frame.getAttribute('src')).toBe(RAW_URL);
+    await waitFor(() => expect(frame.src).toBe(PREVIEW_URL));
     expect(
       card()?.querySelector('img.artifact-card-media'),
       '快照还没落地就画 img,卡面会是一张碎图',

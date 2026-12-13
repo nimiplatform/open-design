@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
 import { defaultCritiqueConfig } from '@open-design/contracts/critique';
 
 import { composeSystemPrompt, type ComposeInput } from '../../src/prompts/system.js';
@@ -299,6 +300,15 @@ describe('composeSystemPrompt — scenario × section golden matrix', () => {
 
   it('keeps the section gating matrix stable across scenarios', () => {
     expect(matrix).toMatchSnapshot();
+  });
+
+  it('lists the Nimi image slot in the media contract', () => {
+    for (const [name, input] of SCENARIOS) {
+      if (name === 'media-image' || name === 'codex-image-dispatcher') {
+        const imageEntry = composeSystemPrompt(input).split('\n').find(line => line.startsWith('- **image**:'));
+        expect(imageEntry?.split(':').slice(1).join(':').trim(), name).toBe('`' + DESIGN_MEDIA_SLOTS.image.id + '`');
+      }
+    }
   });
 
   it('every marker in the table is exercised by at least one scenario', () => {

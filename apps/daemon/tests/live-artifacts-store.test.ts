@@ -1,10 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { deleteProjectFile, listFiles, readProjectFile, writeProjectFile } from '../src/projects.js';
+import { deleteProjectFile, listFiles, projectDir, readProjectFile, writeProjectFile } from '../src/projects.js';
 import {
   acquireLiveArtifactRefreshLock,
   appendLiveArtifactRefreshLogEntry,
@@ -1194,6 +1195,35 @@ describe('live artifact store layout', () => {
       recentCommits: [],
       diffStat: [],
     });
+  });
+
+  it('only summarizes the project repository when its parent is also a checkout', async () => {
+    const projectsRoot = await makeProjectsRoot();
+    await writeProjectFile(projectsRoot, 'project-1', 'index.html', '<h1>Draft</h1>');
+    const project = projectDir(projectsRoot, 'project-1');
+    const summarize = () => executeLocalDaemonRefreshSource({
+      projectsRoot,
+      projectId: 'project-1',
+      source: {
+        type: 'daemon_tool',
+        toolName: 'git.summary',
+        input: {},
+        refreshPermission: 'manual_refresh_granted_for_read_only',
+      },
+    });
+
+    execFileSync('git', ['init', '-q', '-b', 'outside', projectsRoot]);
+    await writeFile(path.join(projectsRoot, 'outside.txt'), 'unrelated');
+    expect(await summarize()).toMatchObject({
+      isRepository: false, branch: '', status: [], recentCommits: [], diffStat: [],
+    });
+
+    execFileSync('git', ['init', '-q', '-b', 'inside', project]);
+    const summary = await summarize();
+    expect(summary).toMatchObject({
+      isRepository: true, branch: 'inside', status: expect.arrayContaining(['?? index.html']),
+    });
+    expect(JSON.stringify(summary)).not.toContain('outside');
   });
 
   it('applies declarative refresh output mappings and transforms', () => {

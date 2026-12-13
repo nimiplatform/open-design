@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { readFileSync } from 'node:fs';
+import { previewResponse } from '../helpers/project-preview';
 import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { act, useState } from 'react';
@@ -1563,6 +1564,8 @@ describe('FileWorkspace upload input', () => {
 
 describe('FileWorkspace launcher tab creation', () => {
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      previewResponse(input) ?? new Response(null, { status: 404 })));
     const file = workspaceFile('artifact.html');
     mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
 
@@ -1600,6 +1603,7 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(1);
     });
     const firstFrame = screen.getByTestId('artifact-preview-frame');
+    await waitFor(() => expect(firstFrame.getAttribute('src')).toContain('/preview/scope-live/artifact.html'));
     const initialSrc = firstFrame.getAttribute('src');
     const retainedViewer = screen.getByTestId('retained-file-viewer');
     expect(retainedViewer.style.display).toBe('flex');

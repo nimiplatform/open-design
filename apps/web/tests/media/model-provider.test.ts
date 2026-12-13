@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
 
 import { mediaModelProviderId } from '../../src/media/models';
 
@@ -20,13 +21,13 @@ describe('mediaModelProviderId', () => {
   });
 
   it('resolves static models to their registry provider', () => {
-    // vela/gpt-image-2 is the New Project dialog default → provider vela. On a
-    // SenseAudio run this !== 'senseaudio', so the guard drops the seed and the
-    // user's Settings default is kept.
-    expect(mediaModelProviderId('vela/gpt-image-2')).toBe('vela');
-    expect(mediaModelProviderId('gpt-image-2')).toBe('openai');
-    expect(mediaModelProviderId('senseaudio-image-2.0-260319')).toBe('senseaudio');
-    expect(mediaModelProviderId('senseaudio-tts')).toBe('senseaudio');
+    for (const slot of Object.values(DESIGN_MEDIA_SLOTS)) {
+      expect(mediaModelProviderId(slot.id)).toBe('nimi');
+    }
+    expect(mediaModelProviderId('hyperframes-html')).toBe('hyperframes');
+    for (const retired of ['vela/gpt-image-2', 'gpt-image-2', 'senseaudio-image-2.0-260319', 'senseaudio-tts']) {
+      expect(mediaModelProviderId(retired)).toBeUndefined();
+    }
   });
 
   it('returns undefined for unknown ids', () => {
@@ -44,8 +45,10 @@ describe('mediaModelProviderId', () => {
     expect(carries('aihubmix-qwen-image-2-pro', 'aihubmix')).toBe(true);
     // SenseAudio run + dialog-default Vela model → NOT carried (keeps Settings default).
     expect(carries('vela/gpt-image-2', 'senseaudio')).toBe(false);
-    // SenseAudio run + SenseAudio pick → carried.
-    expect(carries('senseaudio-image-2.0-260319', 'senseaudio')).toBe(true);
+    // Saved vendor ids cannot re-enable a retired provider.
+    expect(carries('senseaudio-image-2.0-260319', 'senseaudio')).toBe(false);
+    expect(carries(DESIGN_MEDIA_SLOTS.image.id, 'nimi')).toBe(true);
+    expect(carries(DESIGN_MEDIA_SLOTS.image.id, 'senseaudio')).toBe(false);
     // Non-BYOK run never matches (byokImageModel is ignored daemon-side anyway).
     expect(carries('vela/gpt-image-2', 'official')).toBe(false);
   });

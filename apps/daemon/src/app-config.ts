@@ -18,7 +18,7 @@
 // this machine.
 
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type { OdNextRolloutMode } from '@open-design/contracts';
@@ -749,7 +749,9 @@ export type MetricsConsentRead = {
  * silently defaulting a corrupt file to an empty config. */
 export async function readMetricsConsent(dataDir: string): Promise<MetricsConsentRead> {
   try {
-    const raw: unknown = JSON.parse(await readFile(configFile(dataDir), 'utf8'));
+    const raw: unknown = JSON.parse(
+      await accessConfig(dataDir, 'read', () => readFile(configFile(dataDir), 'utf8')),
+    );
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { status: 'unavailable', metrics: false };
     }
@@ -785,7 +787,11 @@ function projectBoundAmrConfig(prefs: AppConfigPrefs): AppConfigPrefs {
   return normalizeAgentCliEnvPrefs({ ...prefs, agentCliEnv });
 }
 
-export async function readAppConfig(dataDir: string): Promise<AppConfigPrefs> {
+export function readAppConfig(dataDir: string): Promise<AppConfigPrefs> {
+  return accessConfig(dataDir, 'read', () => loadAppConfig(dataDir));
+}
+
+async function loadAppConfig(dataDir: string): Promise<AppConfigPrefs> {
   const base = projectBoundAmrConfig(await readAppConfigFileOnly(dataDir));
   // Channel-root installation file is the new authoritative source for the
   // identity bits that must survive a namespace-scoped data-dir wipe. It
@@ -876,9 +882,10 @@ async function readAppConfigFileOnly(dataDir: string): Promise<AppConfigPrefs> {
   }
 }
 
-// Serialize concurrent writes to the same dataDir so the read-modify-write
-// cycle doesn't lose updates when two PUT requests overlap.
-const writeLocks = new Map<string, Promise<unknown>>();
+// Serialize the read-modify-write cycle per directory. On Windows a pending
+// file read can also block atomic replacement, so asynchronous preference
+// and consent reads take the same lock as the writer.
+const configLocks = new Map<string, Promise<unknown>>();
 const configObservers = new Map<string, Set<() => void>>();
 export function observeAppConfig(dataDir: string, observer: () => void): () => void {
   const observers = configObservers.get(dataDir) ?? new Set<() => void>();
@@ -909,13 +916,20 @@ export async function writeAppConfig(
   dataDir: string,
   partial: Record<string, unknown>,
 ): Promise<AppConfigPrefs> {
-  const prev = writeLocks.get(dataDir) ?? Promise.resolve();
-  const task = prev.catch(() => {}).then(() => doWrite(dataDir, partial));
-  writeLocks.set(dataDir, task);
+  return accessConfig(dataDir, 'write', () => doWrite(dataDir, partial));
+}
+
+async function accessConfig<T>(
+  dataDir: string, mode: 'read' | 'write', perform: () => Promise<T>,
+): Promise<T> {
+  if (mode === 'read' && process.platform !== 'win32') return perform();
+  const prev = configLocks.get(dataDir) ?? Promise.resolve();
+  const task = prev.catch(() => {}).then(perform);
+  configLocks.set(dataDir, task);
   try {
     return await task;
   } finally {
-    if (writeLocks.get(dataDir) === task) writeLocks.delete(dataDir);
+    if (configLocks.get(dataDir) === task) configLocks.delete(dataDir);
   }
 }
 
@@ -951,7 +965,7 @@ async function doWrite(
   if (amrSettingsBindingConflict(partial.agentCliEnv)) {
     throw new InvalidAppConfigValueError('agentCliEnv', 'AMR environment binding cannot be overridden by CLI settings');
   }
-  const existing = await readAppConfig(dataDir);
+  const existing = await loadAppConfig(dataDir);
   const next: Record<string, unknown> = { ...existing };
   for (const key of Object.keys(partial)) {
     if (!ALLOWED_KEYS.has(key as keyof AppConfigPrefs)) continue;
@@ -965,8 +979,13 @@ async function doWrite(
   const file = configFile(dataDir);
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp';
-  await writeFile(tmp, JSON.stringify(normalizedNextWithoutRetiredAgents, null, 2), 'utf8');
-  await rename(tmp, file);
+  await writeFile(tmp, JSON.stringify(normalizedNextWithoutRetiredAgents, null, 2), { flag: 'wx' });
+  try {
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
   for (const observer of configObservers.get(dataDir) ?? []) {
     try { observer(); } catch { /* preference persistence must not depend on background consumers */ }
   }

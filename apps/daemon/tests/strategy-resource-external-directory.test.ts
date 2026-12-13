@@ -34,7 +34,7 @@ describe('bundled strategy resource directory access', () => {
     const directories = resolveChatExtraAllowedDirs({ agentId, strategyResourceDirs: [root] });
     const config = JSON.parse(buildOpenCodeMcpConfigContent([], {}, { allowedDirectories: directories }) ?? '{}');
     for (const skill of DELIVERABLE_SKILLS) {
-      expect(assets.taskSkill).toContain(path.join(root, `${skill.id}.md`));
+      expect(assets.taskSkill).toContain(`${root}/${skill.id}.md`);
     }
     // OpenCode asks external_directory using the file's parent + "/*".
     expect(config.permission?.external_directory?.[path.join(root, '*')]).toBe('allow');

@@ -6,13 +6,12 @@
  *
  * `~/.amr/config.json` is the source of truth — vela CLI writes it on
  * successful `vela login` and OpenDesign just surfaces a small projection.
- * Tests redirect HOME via env so we never touch the real user file.
+ * Tests redirect the home directory so we never touch the real user file.
  */
 
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -33,12 +32,9 @@ import {
   type VelaCredentialRevision,
   type VelaLoginStatus,
 } from '../../src/integrations/vela.js';
+import { writeVelaCliShim } from '../helpers/node-agent.js';
 
-let originalHome: string | undefined;
-let originalAmrHome: string | undefined;
 let tmpHome: string;
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_VELA = path.resolve(HERE, '..', 'fixtures', 'fake-vela.mjs');
 
 function writeConfig(payload: unknown): string {
   const dir = path.join(tmpHome, '.amr');
@@ -57,20 +53,16 @@ function writeLegacyVelaConfig(payload: unknown): string {
 }
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
-  originalAmrHome = process.env.AMR_HOME;
   tmpHome = mkdtempSync(path.join(tmpdir(), 'od-vela-test-'));
-  process.env.HOME = tmpHome;
-  delete process.env.AMR_HOME;
-  delete process.env.OPEN_DESIGN_AMR_PROFILE;
-  delete process.env.VELA_PROFILE;
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('AMR_HOME', undefined);
+  vi.stubEnv('OPEN_DESIGN_AMR_PROFILE', undefined);
+  vi.stubEnv('VELA_PROFILE', undefined);
 });
 
 afterEach(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  if (originalAmrHome === undefined) delete process.env.AMR_HOME;
-  else process.env.AMR_HOME = originalAmrHome;
+  vi.unstubAllEnvs();
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -558,7 +550,7 @@ describe('spawnVelaLogin', () => {
     const baseEnv = {...process.env, HOME: tmpHome, OPEN_DESIGN_AMR_PROFILE: 'local'};
     await spawnVelaLogin({
       baseEnv,
-      configuredEnv: {VELA_BIN: FAKE_VELA},
+      configuredEnv: { VELA_BIN: await writeVelaCliShim(tmpHome) },
       acceptCredentials: () => { observePersistence(); return gate; },
     });
     await persisted;
@@ -579,7 +571,7 @@ describe('spawnVelaLogin', () => {
         FAKE_VELA_LOGIN_USER_EMAIL: 'spawn-login@example.com',
       },
       configuredEnv: {
-        VELA_BIN: FAKE_VELA,
+        VELA_BIN: await writeVelaCliShim(tmpHome),
       },
     });
 
@@ -614,7 +606,7 @@ describe('spawnVelaLogin', () => {
         FAKE_VELA_LOGIN_USER_EMAIL: 'settings-profile@example.com',
       },
       configuredEnv: {
-        VELA_BIN: FAKE_VELA,
+        VELA_BIN: await writeVelaCliShim(tmpHome),
         OPEN_DESIGN_AMR_PROFILE: 'local',
       },
     });

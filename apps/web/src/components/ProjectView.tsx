@@ -4581,10 +4581,11 @@ export function ProjectView({
     };
   }, [project.id, activeConversationId]);
 
-  const cancelSendTextBuffer = useCallback((flushPending = false) => {
-    if (flushPending) sendTextBufferRef.current?.flush();
-    sendTextBufferRef.current?.cancel();
-    sendTextBufferRef.current = null;
+  const cancelSendTextBuffer = useCallback((flushPending = false, buffer = sendTextBufferRef.current) => {
+    if (flushPending) buffer?.flush();
+    buffer?.cancel();
+    // A late terminal callback must not clear a replacement run's buffer.
+    if (sendTextBufferRef.current === buffer) sendTextBufferRef.current = null;
   }, []);
 
   const cancelReattachTextBuffers = useCallback((flushPending = false) => {
@@ -9937,13 +9938,17 @@ export function ProjectView({
         onInitialHomeRequestProgress?.(project.id, clientRequestId);
       };
 
+      // A single SSE read can contain the final delta and the end event.
+      // Keep the turn snapshot current before React processes its update queue.
       const updateAssistant = (updater: (prev: ChatMessage) => ChatMessage) => {
+        const base = latestAssistantMsg;
+        const snapshot = updater(base);
+        latestAssistantMsg = snapshot;
         setMessages((curr) => {
           const messageIndex = curr.findIndex((message) => message.id === assistantId);
           if (messageIndex >= 0) {
             const previous = curr[messageIndex]!;
-            const updated = updater(previous);
-            latestAssistantMsg = updated;
+            const updated = previous === base ? snapshot : updater(previous);
             if (updated === previous) return curr;
             const next = curr.slice();
             next[messageIndex] = updated;
@@ -9969,15 +9974,21 @@ export function ProjectView({
           ) {
             return curr;
           }
-          const updated = updater(latestAssistantMsg);
-          latestAssistantMsg = updated;
           const userAlreadyPresent = curr.some((message) => message.id === userMsg.id);
           return [
             ...curr,
             ...(userAlreadyPresent ? [] : [userMsg]),
-            updated,
+            snapshot,
           ];
         });
+      };
+      const updateAssistantMetadata = (
+        updater: (message: ChatMessage) => ChatMessage,
+        persist = false,
+        options?: SaveMessageOptions,
+      ) => {
+        latestAssistantMsg = updater(latestAssistantMsg);
+        updateMessageById(assistantId, updater, persist, options);
       };
       let persistTimer: ReturnType<typeof setTimeout> | null = null;
       const persistAssistantSoon = () => {
@@ -10222,8 +10233,6 @@ export function ProjectView({
       );
       const cancelController = new AbortController();
       let authoritativeArtifactPaths: string[] | undefined;
-      // onDone is delivered for a canceled run too; onRunStatus says which.
-      let runReportedCanceled = false;
       abortRef.current = controller;
       cancelRef.current = cancelController;
       const handlers = {
@@ -10316,14 +10325,11 @@ export function ProjectView({
           const runMayFinalize =
             !supersededRunsRef.current.has(controller);
           if (!runMayFinalize) {
-            textBuffer.cancel();
-            cancelSendTextBuffer();
+            cancelSendTextBuffer(false, textBuffer);
             clearTraceTouchedFilePaths();
             return;
           }
-          textBuffer.flush();
-          textBuffer.cancel();
-          cancelSendTextBuffer();
+          cancelSendTextBuffer(true, textBuffer);
           for (const ev of parser.flush()) {
             if (ev.type === 'artifact:end') {
               parsedArtifact = parsedArtifact
@@ -10336,13 +10342,17 @@ export function ProjectView({
               setArtifact((prev) => (prev ? { ...prev, html: ev.fullContent } : null));
             }
           }
+          const endedAt = Date.now();
+          const finalRunStatus = cancelController.signal.aborted
+            ? 'canceled'
+            : resolveSucceededRunStatus(latestAssistantMsg.runStatus);
           const emptyApiResponse =
+            finalRunStatus === 'succeeded' &&
             config.mode === 'api' &&
             !fullText.trim() &&
             !streamedText.trim() &&
             !liveHtml.trim();
           if (emptyApiResponse) {
-            const endedAt = Date.now();
             // P0-24 Q6 (same as P7): a model stream that ends with no reply is a
             // normal end, not a failure. The turn keeps the `empty_response`
             // marker other logic reads, without a 运行失败 body text.
@@ -10374,16 +10384,7 @@ export function ProjectView({
             clearTraceTouchedFilePaths();
             return;
           }
-          const endedAt = Date.now();
-          let finalRunStatus: ChatMessage['runStatus'] = 'succeeded';
-          updateAssistant((prev) => {
-            finalRunStatus = resolveSucceededRunStatus(prev.runStatus);
-            return {
-              ...prev,
-              endedAt,
-              runStatus: finalRunStatus,
-            };
-          });
+          updateAssistant((prev) => ({ ...prev, endedAt, runStatus: finalRunStatus }));
           const finalizingRunId = currentRunId;
           // File persistence can finish after the user has selected another
           // preview or moved on to a new run. Recheck focus ownership at each
@@ -10407,7 +10408,7 @@ export function ProjectView({
               && latestRunMessage?.id === assistantId;
           };
           if (finalizingRunId) finalizingLocalRunIdsRef.current.add(finalizingRunId);
-          if (runReportedCanceled) {
+          if (finalRunStatus !== 'succeeded') {
             releaseCommentsAfterUnsuccessfulRun(runSavedComments);
           } else if (runCommentAttachments.length > 0) {
             void patchAttachedStatuses(runCommentAttachments, 'needs_review');
@@ -10589,13 +10590,18 @@ export function ProjectView({
               // one not asked.
               if (deliveryOutcome === 'delivered') notifyArtifactDelivered();
               setMessages((curr) => {
-                const updated = curr.map((m) =>
-                  m.id === assistantId
-                    ? finalized
-                    : m,
-                );
-                persistMessage(finalized, { telemetryFinalized: true });
-                return updated;
+                const current = curr.find((message) => message.id === assistantId);
+                if (current?.runId && finalized.runId && current.runId !== finalized.runId) return curr;
+                // Feedback and task progress may have changed independently
+                // while the final delta or file verification was pending.
+                const message = current ? {
+                  ...current,
+                  ...finalized,
+                  feedback: current.feedback,
+                  taskDisplay: newerTaskDisplay(current.taskDisplay, finalized.taskDisplay),
+                } : finalized;
+                persistMessage(message, { telemetryFinalized: true });
+                return current ? curr.map((m) => m === current ? message : m) : curr;
               });
               if (deliveryOutcome === 'no_result' || deliveryOutcome === 'delivery_failed') {
                 // P0-24 (PRD C7/C8, Q3): a run that ended normally but delivered no
@@ -10707,9 +10713,7 @@ export function ProjectView({
           if (currentRunId && runMayFinalize && isGenericDaemonDisconnect(err)) {
             manualFileWriteRegistration.release(true);
           }
-          textBuffer.flush();
-          textBuffer.cancel();
-          cancelSendTextBuffer();
+          cancelSendTextBuffer(true, textBuffer);
           // POST /api/runs can fail before it yields a run id. That is a failed
           // user send, not a failed assistant run: no assistant process ever
           // existed, so keeping the optimistic placeholder would fabricate a
@@ -11212,7 +11216,6 @@ export function ProjectView({
             // no assistant run to finalize or persist; onError moves the failure
             // to the user row instead.
             if (!currentRunId && runStatus === 'failed') return;
-            runReportedCanceled = runStatus === 'canceled';
             const endedAt = isTerminalRunStatus(runStatus) ? Date.now() : undefined;
             const runMayFinalize =
               !supersededRunsRef.current.has(controller);
@@ -11221,8 +11224,7 @@ export function ProjectView({
             if (currentRunId) {
               pushReconnectSignal({ kind: 'settled', runId: currentRunId, status: runStatus });
             }
-            updateMessageById(
-              assistantId,
+            updateAssistantMetadata(
               (prev) => ({
                 ...prev,
                 runStatus,
@@ -11249,10 +11251,10 @@ export function ProjectView({
            * 而且还得是同一个来源(盘点 R8)。
            */
           onCancelOrigin: (cancelOrigin) => {
-            updateMessageById(assistantId, (prev) => ({ ...prev, cancelOrigin }), true);
+            updateAssistantMetadata((prev) => ({ ...prev, cancelOrigin }), true);
           },
           onRunEventId: (lastRunEventId) => {
-            updateMessageById(assistantId, (prev) => ({ ...prev, lastRunEventId }));
+            updateAssistantMetadata((prev) => ({ ...prev, lastRunEventId }));
             persistAssistantSoon();
           },
         });
@@ -11459,15 +11461,13 @@ export function ProjectView({
             }));
           },
           onRunStatus: (runStatus) => {
-            runReportedCanceled = runStatus === 'canceled';
             const endedAt = isTerminalRunStatus(runStatus) ? Date.now() : undefined;
             const runMayFinalize = !supersededRunsRef.current.has(controller);
             // 见 CLI / AMR 路径同名回调:落终态就把重连那一行让出去。
             if (currentRunId) {
               pushReconnectSignal({ kind: 'settled', runId: currentRunId, status: runStatus });
             }
-            updateMessageById(
-              assistantId,
+            updateAssistantMetadata(
               (prev) => ({
                 ...prev,
                 runStatus,
@@ -11490,10 +11490,10 @@ export function ProjectView({
            * 而且还得是同一个来源(盘点 R8)。
            */
           onCancelOrigin: (cancelOrigin) => {
-            updateMessageById(assistantId, (prev) => ({ ...prev, cancelOrigin }), true);
+            updateAssistantMetadata((prev) => ({ ...prev, cancelOrigin }), true);
           },
           onRunEventId: (lastRunEventId) => {
-            updateMessageById(assistantId, (prev) => ({ ...prev, lastRunEventId }));
+            updateAssistantMetadata((prev) => ({ ...prev, lastRunEventId }));
             persistAssistantSoon();
           },
         });

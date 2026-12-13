@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { previewResponse } from '../helpers/project-preview';
 import type { ProjectFile } from '../../src/types';
 
 const {
@@ -67,7 +68,7 @@ function htmlFile(): ProjectFile {
   };
 }
 
-function renderHtmlPreview(
+async function renderHtmlPreview(
   liveHtml = '<html><body><main>Workspace</main></body></html>',
   expectedRenderMode: 'url-load' | 'srcdoc' = 'url-load',
 ) {
@@ -82,6 +83,9 @@ function renderHtmlPreview(
   const { container } = view;
   const activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
   expect(activeFrame.getAttribute('data-od-render-mode')).toBe(expectedRenderMode);
+  if (expectedRenderMode === 'url-load') {
+    await waitFor(() => expect(activeFrame.src).toContain('/preview/scope-live/workspace.html'));
+  }
   const srcDocFrame = container.querySelector<HTMLIFrameElement>('iframe[data-od-render-mode="srcdoc"]');
   expect(srcDocFrame).toBeTruthy();
   fireEvent.load(srcDocFrame as HTMLIFrameElement);
@@ -110,8 +114,14 @@ async function clickSave() {
 }
 
 describe('FileViewer image export', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      previewResponse(input) ?? Response.json({ deployments: [] })));
+  });
+
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
 
@@ -123,7 +133,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
-    const { container } = renderHtmlPreview();
+    const { container } = await renderHtmlPreview();
     await openImageExportDialog();
 
     const backdrop = document.body.querySelector('.viewer-modal-backdrop');
@@ -150,7 +160,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     fireEvent.click(await screen.findByRole('button', { name: /export/i }));
     expect(screen.getByRole('menu')).toBeTruthy();
 
@@ -186,7 +196,7 @@ describe('FileViewer image export', () => {
       save: saveImageBlobMock,
     });
 
-    const { activeFrame } = renderHtmlPreview();
+    const { activeFrame } = await renderHtmlPreview();
     await openImageExportDialog();
     expect(screen.getByRole('radio', { name: 'PNG' })).toBeTruthy();
 
@@ -209,7 +219,7 @@ describe('FileViewer image export', () => {
     // The old modal captured a preview on open and re-rendered it on every format
     // switch (a "preparing" state that disabled Save). The new modal defers all
     // capture work to Save, so switching format is free and Save stays ready.
-    renderHtmlPreview();
+    await renderHtmlPreview();
     await openImageExportDialog();
 
     const save = await waitForSaveButton();
@@ -241,7 +251,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(pngBlob);
 
-    const { srcDocFrame } = renderHtmlPreview();
+    const { srcDocFrame } = await renderHtmlPreview();
     await openImageExportDialog();
     await clickSave();
 
@@ -266,7 +276,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(pngBlob);
 
-    const { activeFrame, srcDocFrame } = renderHtmlPreview();
+    const { activeFrame, srcDocFrame } = await renderHtmlPreview();
     await openImageExportDialog();
     await clickSave();
 
@@ -292,7 +302,7 @@ describe('FileViewer image export', () => {
       save: saveImageBlobMock,
     });
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     await openImageExportDialog();
     await clickSave();
 
@@ -321,7 +331,7 @@ describe('FileViewer image export', () => {
       save: saveImageBlobMock,
     });
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
     fireEvent.click(screen.getByRole('option', { name: /mobile/i }));
     await openImageExportDialog();
@@ -350,7 +360,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
     fireEvent.click(screen.getByRole('option', { name: /desktop/i }));
     await openImageExportDialog();
@@ -381,7 +391,7 @@ describe('FileViewer image export', () => {
     });
     imageDataUrlToBlobMock.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }));
 
-    renderHtmlPreview(
+    await renderHtmlPreview(
       '<html><body><div class="deck"><section class="slide">Cover</section></div></body></html>',
       'srcdoc',
     );
@@ -411,7 +421,7 @@ describe('FileViewer image export', () => {
       save: saveImageBlobMock,
     });
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     await openImageExportDialog();
     await clickSave();
 
@@ -436,7 +446,7 @@ describe('FileViewer image export', () => {
       save: saveImageBlobMock,
     });
 
-    renderHtmlPreview();
+    await renderHtmlPreview();
     await openImageExportDialog();
     await clickSave();
 

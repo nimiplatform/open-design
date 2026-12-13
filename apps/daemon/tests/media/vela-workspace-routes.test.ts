@@ -1,5 +1,6 @@
 import type http from 'node:http';
 import express from 'express';
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,6 +8,8 @@ import {
   registerMediaRoutes,
 } from '../../src/routes/media.js';
 import { fetchVelaImageModels, fetchVelaVideoModels } from '../../src/media/vela.js';
+import { createToolRequestAuth } from '../../src/http/tool-request-auth.js';
+import { ToolTokenRegistry } from '../../src/tool-tokens.js';
 import { IMAGE_MODELS, VIDEO_MODELS } from '../../src/media/models.js';
 
 vi.mock('../../src/media/vela.js', () => ({ fetchVelaVideoModels: vi.fn(), fetchVelaImageModels: vi.fn() }));
@@ -48,6 +51,7 @@ async function startRouteServer(options: {
   generateMedia: ReturnType<typeof vi.fn>;
   workspaceBinding: { workspaceId: string; visibility: 'personal' | 'team' } | null;
   denyAccess?: boolean;
+  registry?: ToolTokenRegistry;
 }) {
   const toolGrant = {
     token: 'tool-token',
@@ -81,7 +85,7 @@ async function startRouteServer(options: {
       RUNTIME_DATA_DIR: '/tmp/od-route-data',
     },
     ids: { randomUUID: () => `task-${Math.random()}` },
-    auth: functionProxy({
+    auth: options.registry ? createToolRequestAuth(options.registry) : functionProxy({
       authorizeToolRequest: () => toolGrant,
       optionalToolGrantFromRequest: () => null,
       requestProjectOverride: (left: string, right: string) => left !== right,
@@ -136,44 +140,33 @@ async function postGenerate(
     },
     body: JSON.stringify({
       surface,
-      model:
-        surface === 'image'
-          ? 'vela/gpt-image-2'
-          : 'vela/doubao-seedance-2-0-260128',
+      model: DESIGN_MEDIA_SLOTS[surface].id,
       prompt: 'test trusted workspace routing',
     }),
   });
   expect(response.status).toBe(202);
 }
 
-describe('Vela media route Workspace attribution', () => {
-  it('filters the static catalogue using the same workspace as generation, including an empty catalogue', async () => {
-    const catalogue = vi.mocked(fetchVelaVideoModels);
-    const imageCatalogue = vi.mocked(fetchVelaImageModels);
-    catalogue.mockResolvedValueOnce([
-      'doubao-seedance-2-5-260628',
-      'doubao-seedance-2-5-flash-261115',
-      'wan-2.7',
-    ]).mockResolvedValueOnce([]);
-    imageCatalogue
-      .mockResolvedValueOnce([{ id: 'vela/gpt-image-2', label: 'gpt-image-2 (Cloud)', hint: 'Cloud', provider: 'vela', caps: ['t2i', 'i2i'], default: true }])
-      .mockResolvedValueOnce([]);
+describe('Media route Workspace attribution', () => {
+  it('returns the static Nimi and local catalogue without querying a provider account', async () => {
+    const url = await startRouteServer({ generateMedia: vi.fn(), workspaceBinding: null });
+    const response = await fetch(`${url}/api/media/models`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { image: { id: string }[]; video: { id: string }[] };
+    expect(body.image.map(m => m.id)).toEqual([DESIGN_MEDIA_SLOTS.image.id]);
+    expect(body.video.map(m => m.id)).toEqual([DESIGN_MEDIA_SLOTS.video.id, 'hyperframes-html']);
+    expect(fetchVelaVideoModels).not.toHaveBeenCalled();
+    expect(fetchVelaImageModels).not.toHaveBeenCalled();
+  });
+
+  it('does not present static slots as a verified account catalogue', async () => {
     const url = await startRouteServer({ generateMedia: vi.fn(), workspaceBinding: { workspaceId: 'workspace-from-database', visibility: 'personal' } });
-    const first = await fetch(`${url}/api/media/models?cloud=true&projectId=team-project`);
-    expect(first.status).toBe(200);
-    const firstJson = await first.json() as { video: { id: string }[]; image?: { id: string }[] };
-    expect(firstJson.video.map((m) => m.id)).toEqual([
-      'vela/doubao-seedance-2-5-260628',
-      'vela/doubao-seedance-2-5-flash-261115',
-      'vela/wan-2.7',
-    ]);
-    expect(firstJson.image?.map((m) => m.id)).toEqual(['vela/gpt-image-2']);
-    expect(catalogue).toHaveBeenLastCalledWith('workspace-from-database');
-    expect(imageCatalogue).toHaveBeenLastCalledWith('workspace-from-database');
-    const empty = await fetch(`${url}/api/media/models?cloud=true&projectId=team-project`);
-    const emptyJson = await empty.json() as { video: unknown[]; image?: unknown[] };
-    expect(emptyJson.video).toEqual([]);
-    expect(emptyJson.image).toEqual([]);
+    const response = await fetch(`${url}/api/media/models?cloud=true&projectId=team-project`);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: 'MEDIA_CATALOG_UNAVAILABLE' } });
+    expect((await fetch(`${url}/api/media/models?cloud=true`)).status).toBe(400);
+    expect(fetchVelaVideoModels).not.toHaveBeenCalled();
+    expect(fetchVelaImageModels).not.toHaveBeenCalled();
   });
 
   it('reports a lookup failure separately from an empty catalogue and rejects denied project access', async () => {
@@ -184,11 +177,37 @@ describe('Vela media route Workspace attribution', () => {
     const failed = await fetch(`${url}/api/media/models?cloud=true&projectId=personal-project`);
     expect(failed.status).toBe(503);
     expect(await failed.text()).not.toContain('private upstream diagnostic');
-    const calls = catalogue.mock.calls.length;
+    expect(catalogue).not.toHaveBeenCalled();
     const denied = await startRouteServer({ generateMedia: vi.fn(), workspaceBinding: null, denyAccess: true });
     expect((await fetch(`${denied}/api/media/models?cloud=true&projectId=personal-project`)).status).toBe(403);
-    expect(catalogue).toHaveBeenCalledTimes(calls);
+    expect(catalogue).not.toHaveBeenCalled();
+    expect(fetchVelaImageModels).not.toHaveBeenCalled();
   });
+
+  it('requires a valid, project-bound tool grant when a cloud catalog request uses Bearer', async () => {
+    const registry = new ToolTokenRegistry();
+    const url = await startRouteServer({ generateMedia: vi.fn(), workspaceBinding: null, registry });
+    const catalog = (authorization: string, projectId = 'team-project') =>
+      fetch(`${url}/api/media/models?cloud=true&projectId=${projectId}`, { headers: { authorization } });
+    const scope = { runId: 'probe', projectId: 'team-project', allowedEndpoints: ['/api/media/models'] };
+    const send = (grant: { token: string }, projectId?: string) => catalog(`Bearer ${grant.token}`, projectId);
+    try {
+      expect((await catalog('Bearer')).status).toBe(401);
+      expect((await catalog('Bearer invalid')).status).toBe(401);
+      expect((await send(registry.mint({ ...scope, ttlMs: 1, nowMs: 0 }))).status).toBe(401);
+      expect((await send(registry.mint({ ...scope, allowedEndpoints: [] }))).status).toBe(403);
+      expect((await send(registry.mint({ ...scope, allowedOperations: [] }))).status).toBe(403);
+      const grant = registry.mint(scope);
+      expect((await send(grant, 'another-project')).status).toBe(403);
+      expect((await send(grant)).status).toBe(503);
+      expect((await catalog('Basic reverse-proxy')).status).toBe(503);
+      expect(fetchVelaVideoModels).not.toHaveBeenCalled();
+      expect(fetchVelaImageModels).not.toHaveBeenCalled();
+    } finally {
+      registry.revokeRun(scope.runId);
+    }
+  });
+
 	it('does not persist a numeric process exit code as a public media code', () => {
 		const error = mediaTaskErrorFromFailure(
 			Object.assign(new Error('renderer crashed'), { code: 1 }),
@@ -218,7 +237,7 @@ describe('Vela media route Workspace attribution', () => {
     expect(generateMedia.mock.calls[1]![0].workspaceId).toBe('workspace-from-database');
   });
 
-  it('uses the same Workspace binding for Vela video generation', async () => {
+  it('uses the same Workspace binding for a video request', async () => {
     const generateMedia = vi.fn(async (_args: { workspaceId?: string }) => ({
       name: 'result.mp4',
     }));
@@ -238,7 +257,7 @@ describe('Vela media route Workspace attribution', () => {
     });
   });
 
-  it('does not fabricate a Vela workspace for an unbound project', async () => {
+  it('does not fabricate a workspace for an unbound project', async () => {
     const generateMedia = vi.fn(async (_args: { workspaceId?: string }) => ({
       name: 'result.png',
     }));

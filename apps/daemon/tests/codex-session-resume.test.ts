@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -332,7 +333,7 @@ describe('codex native session resume', () => {
 // completed turn from a different agent.
 async function writeMinimalClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const argv = process.argv.slice(2);
@@ -342,10 +343,7 @@ console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-int
 console.log(JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'CLAUDE_INTERVENING_REPLY' }], stop_reason: 'end_turn' } }));
 setTimeout(() => process.exit(0), 10);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 // Fake codex CLI: mints a FIXED thread id on a create turn and echoes it on a
@@ -357,7 +355,7 @@ async function writeCapturingCodex(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeCodexSource({
       logPath,
@@ -370,10 +368,8 @@ async function writeCapturingCodex(
   console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 3 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 // Fake codex CLI: succeeds on a create turn (persisting the thread), but a
@@ -384,7 +380,7 @@ async function writeMissingRolloutCodex(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeCodexSource({
       logPath,
@@ -400,10 +396,8 @@ async function writeMissingRolloutCodex(
   console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 8, cached_input_tokens: 0, output_tokens: 2 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 // Fake codex CLI: succeeds but never reports `thread.started.thread_id`.
@@ -414,7 +408,7 @@ async function writeNoHandleCodex(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeCodexSource({
       logPath,
@@ -425,10 +419,8 @@ async function writeNoHandleCodex(
   console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 8, cached_input_tokens: 0, output_tokens: 2 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 function fakeCodexSource(opts: { logPath: string; body: string }): string {
@@ -498,7 +490,7 @@ async function putConfig(url: string, patch: Record<string, unknown>): Promise<v
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(patch),
   });
-  expect(response.status).toBe(200);
+  expect(response.status, response.ok ? undefined : await response.text()).toBe(200);
 }
 
 async function createConversation(url: string): Promise<string> {

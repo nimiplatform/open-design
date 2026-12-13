@@ -19,7 +19,7 @@ describe('pinned yt-dlp', () => {
     expect(ytDlpBuild('win32', 'x64')?.asset).toBe('yt-dlp.exe');
     expect(ytDlpBuild('linux', 'arm64')?.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(ytDlpBuild('freebsd', 'x64')).toBeNull();
-    expect(managedYtDlpPath('/data/tools', 'darwin')).toBe(`/data/tools/yt-dlp/${YT_DLP_VERSION}/yt-dlp`);
+    expect(managedYtDlpPath('/data/tools', 'darwin')).toBe(path.join('/data/tools', 'yt-dlp', YT_DLP_VERSION, 'yt-dlp'));
   });
 
   it('prefers OD_YTDLP_PATH', async () => {

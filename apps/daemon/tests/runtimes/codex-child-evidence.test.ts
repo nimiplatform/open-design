@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -118,6 +118,13 @@ async function codexHome(): Promise<string> {
   return root;
 }
 
+// Windows projects the read-only attribute into the mode bits inspected
+// by the collector. Keep its file and directory checks intact.
+async function protectFixture(...paths: string[]) {
+  if (process.platform !== 'win32') return;
+  for (const target of paths) await chmod(target, 0o500);
+}
+
 async function writeRollout(
   home: string,
   sessionId: string,
@@ -127,9 +134,12 @@ async function writeRollout(
   const directory = path.join(home, 'sessions', ...date.split('/'));
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const filePath = path.join(directory, `rollout-${date.replaceAll('/', '-')}-${sessionId}.jsonl`);
+  if (process.platform === 'win32' && existsSync(filePath)) await chmod(filePath, 0o600);
   await writeFile(filePath, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`, {
     mode: 0o600,
   });
+  const sessions = path.join(home, 'sessions');
+  await protectFixture(sessions, path.dirname(path.dirname(directory)), path.dirname(directory), directory, filePath);
   return filePath;
 }
 
@@ -195,6 +205,7 @@ describe('collectCodexChildEvidence', () => {
     // thread/archive moves both logs before server collects evidence on close.
     const archive = path.join(home, 'archived_sessions');
     await mkdir(archive);
+    await protectFixture(archive);
     for (const filePath of [parentPath, childPath]) {
       await rename(filePath, path.join(archive, path.basename(filePath)));
     }
@@ -219,6 +230,7 @@ describe('collectCodexChildEvidence', () => {
     expect(before.availability).toBe('complete');
     const archive = path.join(home, 'archived_sessions');
     await mkdir(archive);
+    await protectFixture(archive);
     const db = new Database(path.join(home, 'state_5.sqlite'));
     try {
       db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, archived INTEGER NOT NULL)');
@@ -228,6 +240,7 @@ describe('collectCodexChildEvidence', () => {
         db.prepare('INSERT INTO threads VALUES (?, ?, 1)').run(id, archivedPath);
       }
     } finally { db.close(); }
+    await protectFixture(path.join(home, 'state_5.sqlite'));
     for (let i = 0; i < 4_097; i += 1) writeFileSync(path.join(archive, `unrelated-${i}`), '');
     const after = await collectCodexChildEvidence(collectInput(home));
     expect(after.availability).toBe(before.availability);
@@ -240,13 +253,16 @@ describe('collectCodexChildEvidence', () => {
     const parentPath = await writeRollout(home, PARENT, records);
     const archive = path.join(home, 'archived_sessions');
     await mkdir(archive);
+    await protectFixture(archive);
     const archivedParent = path.join(archive, path.basename(parentPath));
     await writeFile(archivedParent, readFileSync(parentPath));
+    await protectFixture(archivedParent);
     const db = new Database(path.join(home, 'state_5.sqlite'));
     try {
       db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, archived INTEGER NOT NULL)');
       db.prepare('INSERT INTO threads VALUES (?, ?, 1)').run(PARENT, archivedParent);
     } finally { db.close(); }
+    await protectFixture(path.join(home, 'state_5.sqlite'));
     const ambiguous = await collectCodexChildEvidence(collectInput(home));
     expect(ambiguous.availability).toBe('unavailable');
     expect(ambiguous.diagnostics).toContainEqual({ code: 'rollout_ambiguous', count: 1 });
@@ -655,7 +671,7 @@ describe('collectCodexChildEvidence', () => {
       availability: 'unavailable',
       diagnostics: [{ code: 'unsafe_rollout_file', count: 1 }],
     });
-    await chmod(parentPath, 0o600);
+    await chmod(parentPath, process.platform === 'win32' ? 0o400 : 0o600);
 
     await writeRollout(home, PARENT, parentRecords, '2026/08/13');
     await expect(collectCodexChildEvidence(collectInput(home))).resolves.toMatchObject({
@@ -668,6 +684,7 @@ describe('collectCodexChildEvidence', () => {
       recursive: true,
       mode: 0o700,
     });
+    await protectFixture(path.join(boundedHome, 'sessions', '2026', '08', '14'));
     await writeRollout(boundedHome, PARENT, parentRecords, '2026/08/13');
     await expect(collectCodexChildEvidence(collectInput(boundedHome, {
       maxDayDirectories: 1,

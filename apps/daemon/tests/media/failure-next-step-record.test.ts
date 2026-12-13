@@ -127,7 +127,9 @@ describe('recorded media failures carry a next step', () => {
       const commandError = Object.assign(new Error('Vela image command failed'), {
         stdout: JSON.stringify({ status: 'failed', error: { code, message } }),
       });
-      const runCommand = vi.fn().mockRejectedValue(commandError);
+      const runCommand = vi.fn()
+        .mockResolvedValueOnce(JSON.stringify({ models: [{ model: 'seedream-5.5', kind: 'image' }] }))
+        .mockRejectedValueOnce(commandError);
       const decoded = await renderVelaImage({
         aspect: undefined,
         imageRefs: [],
@@ -139,8 +141,9 @@ describe('recorded media failures carry a next step', () => {
         workspaceId: 'workspace-team',
       }, runCommand).catch((error: unknown) => error);
 
-      expect(runCommand).toHaveBeenCalledTimes(1);
-      expect(runCommand.mock.calls[0]?.[0].slice(0, 2)).toEqual(['image', 'gen']);
+      expect(runCommand).toHaveBeenCalledTimes(2);
+      expect(runCommand.mock.calls[0]?.[0]).toEqual(['media', 'models', '--json']);
+      expect(runCommand.mock.calls[1]?.[0].slice(0, 2)).toEqual(['image', 'gen']);
       expect(decoded).toBeInstanceOf(VelaMediaError);
       expect(roundTrip(decoded)).toMatchObject({
         code,

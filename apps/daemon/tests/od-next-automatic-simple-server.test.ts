@@ -1,7 +1,9 @@
 import type { Server } from 'node:http';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { isolatedAgentPath, writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -163,7 +165,7 @@ describe('OD Next automatic production through the real server', () => {
       await stopServer(started);
       started = null;
       closeDatabase();
-      if (binDir) await rm(binDir, { recursive: true, force: true });
+      if (binDir) await removeFakeAgent(binDir);
       binDir = null;
     } finally {
       try {
@@ -215,22 +217,20 @@ describe('OD Next automatic production through the real server', () => {
     await mkdir(hostHome);
     await writeFile(hostLog, '');
     await writeFile(selectedLog, '');
-    await symlink(process.execPath, path.join(hostBinDir, 'node'));
-    const sentinel = path.join(hostBinDir, 'aider');
-    await writeFile(sentinel, `#!/usr/bin/env node
+    if (process.platform !== 'win32') await symlink(process.execPath, path.join(hostBinDir, 'node'));
+    const sentinel = await writeNodeAgent(path.join(hostBinDir, 'aider'), `#!/usr/bin/env node
 const fs = require('node:fs');
 fs.appendFileSync(${JSON.stringify(hostLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 console.log('aider 0.86.0');
-`, 'utf8');
-    await chmod(sentinel, 0o755);
+`);
     // A controlled host candidate, not the developer's real CLI. Fixture
     // isolation must fence both PATH discovery and inherited explicit overrides.
-    process.env.PATH = [hostBinDir, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter);
+    process.env.PATH = isolatedAgentPath(hostBinDir);
     process.env.OD_AGENT_HOME = hostHome;
     process.env.AIDER_BIN = sentinel;
     try {
       const fixture = await createFixture('repair', { probeLogPath: selectedLog });
-      const selectedBin = path.join(path.dirname(fixture.logPath), 'codex-repair');
+      const selectedBin = fixture.bin;
       // Empty fixture-only API-key entries ensure the actual login-status
       // probe is observed instead of relying on any inherited authenticated env.
       const config = await fetch(`${started!.url}/api/app-config`, {
@@ -263,10 +263,10 @@ console.log('aider 0.86.0');
 
       // A real non-invocable selected executable must still become unavailable.
       // Exit 127 is the supported stale-wrapper signal, unlike generic exit 1.
-      await writeFile(selectedBin, `#!/usr/bin/env node
+      await writeNodeAgent(path.join(path.dirname(selectedBin), 'codex-repair'), `#!/usr/bin/env node
 require('node:fs').appendFileSync(${JSON.stringify(selectedLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 process.exit(127);
-`, 'utf8');
+`);
       const probeCount = (await readFile(selectedLog, 'utf8')).trim().split('\n').length;
       const brokenResponse = await fetch(`${started!.url}/api/agents`);
       expect(brokenResponse.status).toBe(200);
@@ -649,9 +649,8 @@ process.exit(127);
     const label = `${agentId}-resource-access-${availability}`;
     const fixture = await createPublicRolloutFixture(label, active ? 'design' : 'chat');
     started = fixture.started; binDir = fixture.binDir;
-    const bin = path.join(binDir, 'opencode-resource-access');
     const configPath = path.join(binDir, 'spawn-config.json');
-    await writeFile(bin, `#!/usr/bin/env node
+    const bin = await writeNodeAgent(path.join(binDir, 'opencode-resource-access'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
 if (argv.includes('--version')) { console.log('1.18.18'); process.exit(0); }
@@ -667,7 +666,6 @@ process.stdin.on('end', () => {
   console.log(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 1, output: 1 } } }));
 });
 `);
-    await chmod(bin, 0o755);
     process.env.OD_NEXT_STRATEGY_ROLLOUT = active ? 'active' : 'off';
     const configured = await fetch(`${started.url}/api/app-config`, {
       method: 'PUT', headers: { 'content-type': 'application/json' },
@@ -741,10 +739,11 @@ process.stdin.on('end', () => {
         }
       }
       if (granted) {
-        // Fixture projects are outside Git; the CLI checks file edits against
-        // the volume root while preserving writes inside its own project.
-        const relativePattern = path.join(path.relative(path.parse(root).root, root), '**');
-        expect(invocation.config.permission?.edit?.[relativePattern]).toBe('deny');
+        // The edit base belongs to the running project. A profile on a
+        // different Windows drive remains absolute from that volume.
+        const projectVolume = path.parse(invocation.cwd).root;
+        const pattern = path.relative(projectVolume, path.join(root, '**'));
+        expect(invocation.config.permission?.edit?.[pattern], pattern).toBe('deny');
         expect(invocation.config.permission?.edit?.[invocation.cwd]).toBeUndefined();
       }
       if (availability === 'unavailable') {
@@ -2980,11 +2979,11 @@ process.stdin.on('end', () => {
       body: JSON.stringify({ agentId: 'codex', agentCliEnv: { codex: { CODEX_BIN: bin, CODEX_HOME: binDir } },
         telemetry: { metrics: false, content: false, artifactManifest: false }, privacyDecisionAt: Date.now() }),
     });
-    expect(configResponse.status).toBe(200);
+    expect(configResponse.status, configResponse.ok ? undefined : await configResponse.text()).toBe(200);
     expect((await fetch(`${started.url}/api/agents`)).status).toBe(200);
     return { projectId: publicFixture.projectId, conversationId: publicFixture.conversationId,
       snapshotId: 'automatic-fixture-snapshot', useAutomaticSnapshot: true, initialRunId, taskOwnerUuid,
-      taskExecutionId, logPath, agentId: 'codex' };
+      taskExecutionId, logPath, bin, agentId: 'codex' };
   }
 
 });
@@ -3043,7 +3042,7 @@ async function createPublicRolloutFixture(
       privacyDecisionAt: Date.now(),
     }),
   });
-  expect(configResponse.status).toBe(200);
+  expect(configResponse.status, configResponse.ok ? undefined : await configResponse.text()).toBe(200);
   const agentsResponse = await fetch(`${started.url}/api/agents`);
   expect(agentsResponse.status).toBe(200);
   return {
@@ -3141,7 +3140,7 @@ async function writePublicRolloutCodex(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, `codex-public-${label}`);
   const logPath = path.join(dir, `codex-public-${label}.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
 const logPath = ${JSON.stringify(logPath)};
@@ -3191,14 +3190,14 @@ process.stdin.on('end', () => {
     return;
   }
   if (stdin.includes('Hold the public rollout run open until canceled.') && !stdin.includes('Historical task context.')) {
-    setInterval(() => {}, 1 << 30);
+    ${holdTestAgent}
     return;
   }
   if (stdin.includes('Hold the run open and drain slowly after a stop.') && !stdin.includes('Historical task context.')) {
     // Stopping answers only after the process exits; keep that window open.
     process.on('SIGTERM', () => setTimeout(() => process.exit(0), 2500));
     fs.appendFileSync(logPath, JSON.stringify({ drainReady: true }) + '\\n');
-    setInterval(() => {}, 1 << 30);
+    ${holdTestAgent}
     return;
   }
   if (stdin.includes('Fail after an unterminated plan.') || stdin.includes('Stop after an unterminated plan.')) {
@@ -3208,7 +3207,7 @@ process.stdin.on('end', () => {
       type: 'item.completed', item: { id: 'plan', type: 'agent_message', text: 'Plan before the run ended.' },
     }));
     if (stdin.includes('Stop after an unterminated plan.')) {
-      setInterval(() => {}, 1 << 30);
+      ${holdTestAgent}
       return;
     }
     process.stderr.write('controlled failure after the plan\\n');
@@ -3286,15 +3285,14 @@ process.stdin.on('end', () => {
   console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
   setTimeout(() => process.exit(0), 5);
 });
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+`);
+  return { bin: executable, logPath };
 }
 
 async function writePublicQoder(dir: string): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, 'qoder-public');
   const logPath = path.join(dir, 'qoder-public.jsonl');
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
@@ -3326,9 +3324,8 @@ process.stdin.on('end', () => {
   W({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   W({ type: 'result', is_error: false, stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
 });
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+`);
+  return { bin: executable, logPath };
 }
 
 async function runOdCli(args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -3389,7 +3386,7 @@ async function isolateAgentDetection(): Promise<void> {
       await mkdir(bin);
       // Keep Node shebangs usable without exposing every CLI installed beside
       // the host Node binary. Selected agent bins stay explicit in app config.
-      await symlink(process.execPath, path.join(bin, 'node'));
+      if (process.platform !== 'win32') await symlink(process.execPath, path.join(bin, 'node'));
       return { root, home, bin };
     } catch (error) {
       await rm(root, { recursive: true, force: true });
@@ -3398,7 +3395,7 @@ async function isolateAgentDetection(): Promise<void> {
   })();
   const isolation = await fixtureDetectionIsolation;
   process.env.OD_AGENT_HOME = isolation.home;
-  process.env.PATH = [isolation.bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter);
+  process.env.PATH = isolatedAgentPath(isolation.bin);
   for (const key of fixtureAgentBinEnvKeys) delete process.env[key];
 }
 
@@ -3443,7 +3440,7 @@ async function stopOwnedServer(server: StartedServer): Promise<void> {
 async function writeStrategyCodex(dir: string, probeLogPath?: string): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, 'codex-repair');
   const logPath = path.join(dir, 'codex-marker.jsonl');
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
@@ -3529,9 +3526,8 @@ process.stdin.on('data', (chunk) => { stdin += chunk; });
 process.stdin.on('end', finish);
 process.stdin.on('error', finish);
 setTimeout(finish, 1500);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+`);
+  return { bin: executable, logPath };
 }
 
 function createRunRequest(

@@ -209,10 +209,9 @@ describe('server route inventory', () => {
     ];
     const mediaConfigRouteKeys = [
       'GET /api/media/models',
-      'GET /api/media/providers/aihubmix/models',
+      'GET /api/media/voices',
       'GET /api/media/config',
       'PUT /api/media/config',
-      'GET /api/media/providers/elevenlabs/voices',
       'GET /api/app-config',
       'PUT /api/app-config',
       'POST /api/dir-exists',
@@ -266,6 +265,8 @@ describe('server route inventory', () => {
     expect(routeKeys.filter((key) => designSystemRouteKeys.includes(key))).toEqual(designSystemRouteKeys);
     expect(routeKeys.filter((key) => staticCatalogRouteKeys.includes(key))).toEqual(staticCatalogRouteKeys);
     expect(routeKeys.filter((key) => mediaConfigRouteKeys.includes(key))).toEqual(mediaConfigRouteKeys);
+    expect(routeKeys).not.toContain('GET /api/media/providers/aihubmix/models');
+    expect(routeKeys).not.toContain('GET /api/media/providers/elevenlabs/voices');
     expect(routeKeys.filter((key) => browserSessionRouteKeys.includes(key))).toEqual(browserSessionRouteKeys);
 
     expect(fallbackIndex).toBeGreaterThan(-1);
@@ -595,6 +596,7 @@ describe('daemon data dir resolver', () => {
     expect(() => resolveDataDir('', '/tmp/open-design-test', { requireExplicit: true })).toThrow(
       /OD_DATA_DIR is required/,
     );
-    expect(resolveDataDir('relative-data', '/tmp/open-design-test')).toBe('/tmp/open-design-test/relative-data');
+    const root = path.join(os.tmpdir(), 'open-design-test');
+    expect(resolveDataDir('relative-data', root)).toBe(path.join(root, 'relative-data'));
   });
 });

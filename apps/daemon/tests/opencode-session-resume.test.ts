@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -189,7 +190,7 @@ async function writeCapturingOpencode(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeOpencodeSource({
       logPath,
@@ -201,10 +202,8 @@ async function writeCapturingOpencode(
   console.log(JSON.stringify({ type: 'step_finish', sessionID: SESSION, part: { type: 'step-finish', tokens: { input: 11, output: 7, reasoning: 0, cache: { read: 5, write: 2 } }, cost: 0 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 // Fake opencode CLI: succeeds on a create turn (persisting the session), but a
@@ -216,7 +215,7 @@ async function writeMissingSessionOpencode(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeOpencodeSource({
       logPath,
@@ -231,10 +230,8 @@ async function writeMissingSessionOpencode(
   console.log(JSON.stringify({ type: 'step_finish', sessionID: SESSION, part: { type: 'step-finish', tokens: { input: 8, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 // Fake opencode CLI: succeeds but never stamps `sessionID` on stream events.
@@ -245,7 +242,7 @@ async function writeNoHandleOpencode(
 ): Promise<{ bin: string; logPath: string }> {
   const bin = path.join(dir, name);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     fakeOpencodeSource({
       logPath,
@@ -255,10 +252,8 @@ async function writeNoHandleOpencode(
   console.log(JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { input: 8, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 } }));
   setTimeout(() => process.exit(0), 10);`,
     }),
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 function fakeOpencodeSource(opts: { logPath: string; body: string }): string {

@@ -3,6 +3,7 @@ import {
   codexAgentDef,
   codexOpenDesignShellEnvironmentArgs,
 } from '../../src/runtimes/defs/codex.js';
+import { withEnvSnapshot, withPlatform } from './helpers/test-helpers.js';
 
 // codex is capture-style: it mints its own thread id (reported on the stream's
 // `thread.started` event) rather than accepting a daemon-minted one. So a
@@ -35,15 +36,22 @@ describe('codex buildArgs session resume', () => {
     expect(args[args.length - 1]).toBe(THREAD);
   });
 
-  it('passes sandbox via `-c sandbox_mode` on resume (never `--sandbox`, which resume rejects)', () => {
-    const args = codexAgentDef.buildArgs('prompt', [], [], {}, {
-      resumeSessionId: THREAD,
+  it.each([
+    { platform: 'darwin', mode: 'workspace-write' },
+    { platform: 'linux', mode: 'workspace-write' },
+    { platform: 'win32', mode: 'danger-full-access' },
+  ] as const)('passes the $platform sandbox default via `-c sandbox_mode` on resume', ({ platform, mode }) => {
+    withEnvSnapshot(['OD_CODEX_SANDBOX', 'WSL_DISTRO_NAME'], () => {
+      delete process.env.OD_CODEX_SANDBOX;
+      delete process.env.WSL_DISTRO_NAME;
+      const args = withPlatform(platform, () =>
+        codexAgentDef.buildArgs('prompt', [], [], {}, { resumeSessionId: THREAD }),
+      );
+      expect(args).not.toContain('--sandbox');
+      const override = `sandbox_mode="${mode}"`;
+      expect(args.filter((arg) => arg.startsWith('sandbox_mode='))).toEqual([override]);
+      expect(args[args.indexOf(override) - 1]).toBe('-c');
     });
-    expect(args).not.toContain('--sandbox');
-    expect(args.some((a) => a.startsWith('sandbox_mode='))).toBe(true);
-    // The `-c key=value` override carries the value (workspace-write default).
-    expect(args).toContain('-c');
-    expect(args.some((a) => a.includes('sandbox_mode="workspace-write"'))).toBe(true);
   });
 
   it('keeps model + reasoning overrides ahead of the trailing thread id on resume', () => {

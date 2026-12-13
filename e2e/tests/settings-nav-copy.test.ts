@@ -44,7 +44,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 type DestinationContracts = {
-  SETTINGS_MEDIA_PROVIDERS: string;
   SETTINGS_MEDIA_PROVIDERS_PATH: string;
   INTEGRATIONS: string;
   INTEGRATIONS_MCP: string;
@@ -130,8 +129,12 @@ function renderedIntegrationsTabLabels(): readonly string[] {
 }
 
 describe('destinations quoted to users', () => {
-  it('names a Settings section the sidebar actually renders', () => {
-    expect(renderedSettingsNavLabels()).toContain(nav.SETTINGS_MEDIA_PROVIDERS);
+  it('directs media setup to Nimi and keeps the retired provider form out of Settings', () => {
+    expect(renderedSettingsNavLabels()).not.toContain('Media providers');
+    expect(nav.SETTINGS_MEDIA_PROVIDERS_PATH).toBe('Nimi → AI Models');
+    const skill = read('plugins/_official/scenarios/od-media-generation/SKILL.md');
+    expect(skill).toContain('Nimi button');
+    expect(skill).toContain('AI Models');
   });
 
   it('names an Integrations tab the view actually renders', () => {
@@ -151,7 +154,6 @@ describe('destinations quoted to users', () => {
   });
 
   it('writes a destination as "<Area> → <Section>"', () => {
-    expect(nav.SETTINGS_MEDIA_PROVIDERS_PATH).toBe(`Settings → ${nav.SETTINGS_MEDIA_PROVIDERS}`);
     expect(nav.INTEGRATIONS_MCP_PATH).toBe(`${nav.INTEGRATIONS} → ${nav.INTEGRATIONS_MCP}`);
   });
 

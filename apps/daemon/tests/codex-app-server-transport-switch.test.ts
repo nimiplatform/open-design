@@ -4,10 +4,12 @@ import {
   CODEX_APP_SERVER_STREAM_FORMAT,
   codexAgentDef,
   codexAppServerSupportsVersion,
+  codexResolvedSandboxMode,
   codexTransportPreference,
   resolveCodexTransport,
   withCodexTransport,
 } from '../src/runtimes/defs/codex.js';
+import { withEnvSnapshot, withPlatform } from './runtimes/helpers/test-helpers.js';
 
 /**
  * The app-server transport ships behind a runtime switch. Two properties are
@@ -155,13 +157,25 @@ describe('codex transport switch', () => {
       for (const arg of shellPolicyArgs) expect(args).toContain(arg);
     });
 
-    it('reproduces --sandbox network access and --add-dir as config overrides', () => {
-      const overridden = withCodexTransport(codexAgentDef, 'app-server');
-      const args = overridden.buildArgs('p', [], ['/extra/one', '/extra/two'], {}, { cwd: '/w' });
-      expect(args).toContain('sandbox_workspace_write.network_access=true');
-      expect(args).toContain(
-        'sandbox_workspace_write.writable_roots=["/extra/one","/extra/two"]',
-      );
+    it.each([
+      { platform: 'darwin', mode: 'workspace-write' },
+      { platform: 'linux', mode: 'workspace-write' },
+      { platform: 'win32', mode: 'danger-full-access' },
+    ] as const)('uses the $platform sandbox policy for network access and extra roots', ({ platform, mode }) => {
+      withEnvSnapshot(['OD_CODEX_SANDBOX', 'WSL_DISTRO_NAME'], () => {
+        delete process.env.OD_CODEX_SANDBOX;
+        delete process.env.WSL_DISTRO_NAME;
+        withPlatform(platform, () => {
+          const overridden = withCodexTransport(codexAgentDef, 'app-server');
+          const args = overridden.buildArgs('p', [], ['/extra/one', '/extra/two'], {}, { cwd: '/w' });
+          expect(codexResolvedSandboxMode()).toBe(mode);
+          const overrides = args.filter((arg) => arg.startsWith('sandbox_workspace_write.'));
+          expect(overrides).toEqual(mode === 'workspace-write' ? [
+            'sandbox_workspace_write.network_access=true',
+            'sandbox_workspace_write.writable_roots=["/extra/one","/extra/two"]',
+          ] : []);
+        });
+      });
     });
 
     it('omits the writable-roots override when no extra dirs were granted', () => {

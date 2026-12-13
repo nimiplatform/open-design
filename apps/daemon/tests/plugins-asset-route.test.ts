@@ -101,6 +101,7 @@ beforeAll(async () => {
   await writeFile(path.join(installedRoot, 'notes.markdown'), '# notes\n');
   await writeFile(path.join(installedRoot, 'payload.bin'), 'not a text asset');
   await writeFile(path.join(installedRoot, 'soundtrack.mp3'), '0123456789');
+  await writeFile(path.join(installedRoot, '.private.mp3'), 'hidden');
   await writeFile(path.join(installedRoot, 'display.ttf'), 'font bytes');
   void migratePlugins;
   void upsertInstalledPlugin;
@@ -125,6 +126,10 @@ describe('GET /api/plugins/:id/asset/*', () => {
     expect(response.headers.get('content-range')).toBe('bytes 2-5/10');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await response.text()).toBe('2345');
+  });
+  it('does not serve hidden files within the media root', async () => {
+    const response = await fetch(`${baseUrl}/api/plugins/asset-plugin/asset/.private.mp3`);
+    expect(response.status).toBe(404);
   });
   it('serves bundled fonts with a font MIME type under a CSP that allows them', async () => {
     const response = await fetch(`${baseUrl}/api/plugins/asset-plugin/asset/display.ttf`);

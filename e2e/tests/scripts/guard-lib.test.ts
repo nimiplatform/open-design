@@ -83,10 +83,10 @@ describe("scripts guard library", () => {
   });
 
   test("the architecture check is registered in the public guard entrypoint", () => {
-    const names = execFileSync("pnpm", ["--silent", "guard", "--list-checks"], {
+    const names = execFileSync(process.execPath, ["--import", "tsx", "./scripts/guard.ts", "--list-checks"], {
       cwd: repoRoot,
       encoding: "utf8",
-    }).trim().split("\n");
+    }).trim().split(/\r?\n/);
     expect(names).toContain("scripts library architecture");
   });
 });

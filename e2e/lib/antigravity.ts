@@ -1,4 +1,5 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from './node-fixture.ts';
 import { join } from 'node:path';
 
 export type FakeAgyOptions = {
@@ -12,8 +13,7 @@ export async function writeFakeAgyBin(
   await mkdir(root, { recursive: true });
   const bin = join(root, 'agy');
   await writeFile(bin, renderFakeAgyScript(options), 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  return makeNodeFixtureExecutable(bin);
 }
 
 function renderFakeAgyScript(options: FakeAgyOptions): string {

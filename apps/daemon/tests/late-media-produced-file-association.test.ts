@@ -19,14 +19,14 @@
  *      本身,不是断言风格问题:它证明这一轮的 diff 里不可能有这个文件。
  *   3. 等媒体任务 done,断言该文件已经关联到这条 assistant message 上。
  *
- * provider 用的是 `custom-image`(OpenAI 兼容、baseUrl 可配),指向测试自己起的
- * 一个**故意慢**的本地 HTTP server。这样「晚于 terminal」是构造出来的,不是赌
- * 出来的;stub fallback 全程关闭,provider 出问题就直接红,不会悄悄写占位字节。
+ * 只有 Nimi 宿主的图片响应由夹具提供。用显式信号控制返回顺序，
+ * 仍经真实工具授权、异步任务、项目文件写入和 SQLite 消息关联。
  */
 
 import type http from 'node:http';
 import Database from 'better-sqlite3';
-import { createServer } from 'node:http';
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
+import { callDesignHost } from '../src/nimi-host-client.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -49,22 +49,14 @@ async function withDb<T>(fn: (db: Database.Database) => T | Promise<T>): Promise
   }
 }
 
-/** provider 回一张真 1x1 PNG —— `sniffImageExt` 认它,写盘也是真字节。 */
+vi.mock('../src/nimi-host-client.js', () => ({ callDesignHost: vi.fn() }));
 const ONE_BY_ONE_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-/**
- * provider 至少要慢这么久。
- *
- * run 的 terminal 只差「子进程退出 + 一次项目快照」,量级是几十毫秒;把 provider
- * 压到秒级,顺序就不再是竞态而是构造。
- */
-const PROVIDER_DELAY_MS = 4_000;
+const imageReply = { base64: ONE_BY_ONE_PNG_B64, mime: 'image/png' };
 
 let baseUrl: string;
 let server: http.Server;
-let providerServer: http.Server;
-let providerUrl: string;
 let dataDir: string;
 const tempDirs: string[] = [];
 
@@ -123,38 +115,6 @@ const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'canceled']);
 
 describe('a media file that lands after the run terminal still reaches its message', () => {
   beforeAll(async () => {
-    // A deliberately slow OpenAI-compatible image endpoint.
-    providerServer = createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => {
-        body += chunk;
-      });
-      req.on('end', () => {
-        // `prompt: fast …` opts a case out of the stall, so the same fixture can
-        // also produce the OPPOSITE ordering (media lands during the run).
-        let fast = false;
-        try {
-          fast = String(JSON.parse(body)?.prompt ?? '').startsWith('fast');
-        } catch {
-          fast = false;
-        }
-        setTimeout(() => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ data: [{ b64_json: ONE_BY_ONE_PNG_B64 }] }));
-        }, fast ? 0 : PROVIDER_DELAY_MS);
-      });
-    });
-    await new Promise<void>((done) => providerServer.listen(0, '127.0.0.1', () => done()));
-    const address = providerServer.address();
-    if (!address || typeof address === 'string') throw new Error('provider server has no port');
-    providerUrl = `http://127.0.0.1:${address.port}/v1`;
-
-    // Keep the provider credential out of the shared vitest data dir so no other
-    // suite in this process inherits it.
-    const configDir = await fsp.mkdtemp(join(tmpdir(), 'od-late-media-config-'));
-    tempDirs.push(configDir);
-    vi.stubEnv('OD_MEDIA_CONFIG_DIR', configDir);
-
     const started = (await startServer({ port: 0, returnServer: true })) as {
       url: string;
       server: http.Server;
@@ -163,29 +123,14 @@ describe('a media file that lands after the run terminal still reaches its messa
     server = started.server;
     dataDir = process.env.OD_DATA_DIR!;
 
-    const configured = await fetch(`${baseUrl}/api/media/config`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        providers: {
-          'custom-image': {
-            apiKey: 'late-media-test-key',
-            baseUrl: providerUrl,
-            model: 'slow-image-model',
-          },
-        },
-      }),
-    });
-    expect(configured.ok, 'the custom-image provider must be configured').toBe(true);
   }, 60_000);
 
   afterAll(async () => {
     if (server) await new Promise<void>((done) => server.close(() => done()));
-    if (providerServer) await new Promise<void>((done) => providerServer.close(() => done()));
     for (const dir of tempDirs.splice(0)) {
       await fsp.rm(dir, { recursive: true, force: true });
     }
-    vi.unstubAllEnvs();
+    vi.mocked(callDesignHost).mockReset();
   });
 
   /**
@@ -209,6 +154,14 @@ describe('a media file that lands after the run terminal still reaches its messa
       body: JSON.stringify({ id: projectId, name: `late media fixture ${outputName}` }),
     });
     expect(created.ok).toBe(true);
+    let deliverImage!: () => void;
+    const pending = new Promise<void>((resolve) => { deliverImage = resolve; });
+    vi.mocked(callDesignHost).mockImplementationOnce(async (operation, input) => {
+      expect(operation).toBe('media.generate');
+      expect(input).toMatchObject({ surface: 'image', prompt: 'a poster that lands late' });
+      await pending;
+      return imageReply;
+    });
 
     const conversations = await fetch(`${baseUrl}/api/projects/${projectId}/conversations`);
     expect(conversations.ok).toBe(true);
@@ -231,7 +184,7 @@ describe('a media file that lands after the run terminal still reaches its messa
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify({
         surface: 'image',
-        model: 'custom-image',
+        model: ${JSON.stringify(DESIGN_MEDIA_SLOTS.image.id)},
         prompt: 'a poster that lands late',
         output: ${JSON.stringify(outputName)},
       }),
@@ -285,6 +238,7 @@ describe('a media file that lands after the run terminal still reaches its messa
       existsSync(outputPath),
       'the media file already existed at the run terminal — the ordering premise of this test does not hold',
     ).toBe(false);
+    deliverImage();
 
     return {
       projectId,
@@ -314,7 +268,7 @@ describe('a media file that lands after the run terminal still reaches its messa
     const turn = await dispatchTurnThatFinishesBeforeItsMedia('poster.png');
 
     expect(await waitForMediaTask(turn.taskId), 'the media task never completed').toBe('done');
-    expect(existsSync(turn.outputPath), 'the provider never wrote the file').toBe(true);
+    expect(await fsp.readFile(turn.outputPath)).toEqual(Buffer.from(ONE_BY_ONE_PNG_B64, 'base64'));
 
     const message = await waitFor(
       async () =>
@@ -429,6 +383,7 @@ describe('a media file that lands after the run terminal still reaches its messa
     }).conversations[0]?.id;
     expect(conversationId).toBeTruthy();
 
+    vi.mocked(callDesignHost).mockResolvedValueOnce(imageReply);
     // Dispatch, wait for the task the way `od media wait` does, THEN write a
     // file of its own — so this turn's diff genuinely holds both.
     const script = `
@@ -445,7 +400,7 @@ const path = require('node:path');
       headers: auth,
       body: JSON.stringify({
         surface: 'image',
-        model: 'custom-image',
+        model: ${JSON.stringify(DESIGN_MEDIA_SLOTS.image.id)},
         prompt: 'fast cover for the same turn',
         output: 'in-turn-cover.png',
       }),

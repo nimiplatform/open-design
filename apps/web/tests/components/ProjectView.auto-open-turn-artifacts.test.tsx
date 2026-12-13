@@ -36,6 +36,7 @@ const chatPaneHarness = vi.hoisted(() => ({
   ) => unknown),
   onStop: null as null | (() => void),
   messages: [] as ChatMessage[],
+  ready: false,
 }));
 
 // Records the WHOLE open request, not just `openRequest.name`. Reading only
@@ -139,14 +140,19 @@ vi.mock('../../src/components/AvatarMenu', () => ({
 vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     messages,
+    messagesConversationId,
+    sendDisabled,
     onSend,
     onStop,
   }: {
     messages: ChatMessage[];
+    messagesConversationId?: string | null;
+    sendDisabled?: boolean;
     onSend: typeof chatPaneHarness.onSend;
     onStop: typeof chatPaneHarness.onStop;
   }) => {
     chatPaneHarness.messages = messages;
+    chatPaneHarness.ready = messagesConversationId === 'conv-1' && !sendDisabled;
     chatPaneHarness.onSend = onSend;
     chatPaneHarness.onStop = onStop;
     return null;
@@ -258,7 +264,7 @@ async function runTurn(options: {
   });
 
   renderProjectView({ resolvedDir: '/tmp/projects/project-1', metadata: options.metadata });
-  await waitFor(() => expect(chatPaneHarness.onSend).toBeTruthy());
+  await waitFor(() => expect(chatPaneHarness.ready).toBe(true));
   await waitFor(() => expect(fetchProjectFiles).toHaveBeenCalled());
 
   await act(async () => {
@@ -289,6 +295,7 @@ describe('ProjectView auto-open of a finished turn (OPEND-2588)', () => {
     chatPaneHarness.onSend = null;
     chatPaneHarness.onStop = null;
     chatPaneHarness.messages = [];
+    chatPaneHarness.ready = false;
     workspaceHarness.tabsState = { tabs: [], active: null };
     workspaceHarness.onTabsStateChange = null;
     workspaceHarness.onRefreshFiles = null;
@@ -382,7 +389,10 @@ describe('ProjectView auto-open of a finished turn (OPEND-2588)', () => {
         return new Promise<void>(() => {});
       });
       renderProjectView();
-      await waitFor(() => expect(workspaceHarness.tabsState.active).toBe(notes.name));
+      await waitFor(() => {
+        expect(workspaceHarness.tabsState.active).toBe(notes.name);
+        expect(chatPaneHarness.ready).toBe(true);
+      });
       void chatPaneHarness.onSend!('Create the reference image and then focus the final page.', [], []);
       await waitFor(() => expect(handlers).toBeTruthy());
 
@@ -437,7 +447,10 @@ describe('ProjectView auto-open of a finished turn (OPEND-2588)', () => {
         return new Promise<void>(() => {});
       });
       renderProjectView();
-      await waitFor(() => expect(workspaceHarness.tabsState.active).toBe(notes.name));
+      await waitFor(() => {
+        expect(workspaceHarness.tabsState.active).toBe(notes.name);
+        expect(chatPaneHarness.ready).toBe(true);
+      });
       void chatPaneHarness.onSend!('Build a Pokemon app', [], []);
       await waitFor(() => expect(handlers).toBeTruthy());
       let releaseImageRead!: (files: unknown[]) => void;
@@ -486,7 +499,10 @@ describe('ProjectView auto-open of a finished turn (OPEND-2588)', () => {
         return new Promise<void>(() => {});
       });
       renderProjectView({ resolvedDir: '/tmp/projects/project-1' });
-      await waitFor(() => expect(workspaceHarness.tabsState.active).toBe(notes.name));
+      await waitFor(() => {
+        expect(workspaceHarness.tabsState.active).toBe(notes.name);
+        expect(chatPaneHarness.ready).toBe(true);
+      });
       void chatPaneHarness.onSend!('Create the preview image and then the final lesson page.', [], []);
       await waitFor(() => expect(handlers).toBeTruthy());
       // The native files DTO stamps the actual write during this run. A stale

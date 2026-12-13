@@ -68,10 +68,25 @@ async function withFakeAgent<T>(
 ): Promise<T> {
   const dir = await mkdtemp(path.join(tmpdir(), 'od-headless-agent-bin-'));
   const oldPath = process.env.PATH;
+  const oldNodeOptions = process.env.NODE_OPTIONS;
   try {
     if (process.platform === 'win32') {
       const runner = path.join(dir, `${binName}-runner.cjs`);
       await writeFile(runner, script);
+      // The real plugin CLI uses execFile without a shell. Windows ignores
+      // .cmd shims there and can otherwise fall through to the machine's Git.
+      if (binName === 'git' || binName === 'gh') {
+        const preload = path.join(dir, 'use-fixture.cjs');
+        await writeFile(preload, `
+const cp = require('node:child_process');
+const exec = cp.execFile;
+cp.execFile = (name, args, ...rest) => name === ${JSON.stringify(binName)}
+  ? exec(process.execPath, [${JSON.stringify(runner)}, ...args], ...rest)
+  : exec(name, args, ...rest);
+require('node:module').syncBuiltinESMExports();
+`);
+        process.env.NODE_OPTIONS = `${oldNodeOptions ?? ''} --require="${preload.split(path.sep).join('/')}"`;
+      }
       await writeFile(
         path.join(dir, `${binName}.cmd`),
         `@echo off\r\nnode "${runner}" %*\r\n`,
@@ -81,9 +96,13 @@ async function withFakeAgent<T>(
       await writeFile(bin, `#!/usr/bin/env node\n${script}`);
       await chmod(bin, 0o755);
     }
-    process.env.PATH = `${dir}${path.delimiter}${oldPath ?? ''}`;
+    process.env.PATH = binName === 'git' && process.platform === 'win32'
+      ? [dir, path.dirname(process.execPath), path.join(process.env.SystemRoot!, 'System32')].join(path.delimiter)
+      : `${dir}${path.delimiter}${oldPath ?? ''}`;
     return await run();
   } finally {
+    if (oldNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = oldNodeOptions;
     if (oldPath === undefined) {
       delete process.env.PATH;
     } else {
@@ -572,8 +591,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
-if (args[0] === 'push') {
-  console.log('pushed');
+if (args[0] === 'push' || args[0] === 'tag') {
+  console.log('simulated ' + args[0]);
   process.exit(0);
 }
 if (args[0] === 'sparse-checkout') {
@@ -613,6 +632,10 @@ if (args[0] === 'clone') {
   }
   process.exit(0);
 }
+if (!['add', 'commit', 'init', 'rev-parse', 'status'].includes(args[0])) {
+  console.error('unexpected git action', args[0]);
+  process.exit(1);
+}
 const result = spawnSync(process.env.OD_REAL_GIT, args, {
   cwd: process.cwd(),
   env: process.env,
@@ -631,11 +654,11 @@ process.exit(result.status ?? 0);
                   body: JSON.stringify({ path: shareBody.stagedPath }),
                 },
               );
-              expect(publishEndpointResp.status).toBe(200);
               const publishEndpointBody = (await publishEndpointResp.json()) as {
                 ok: boolean;
                 url?: string;
               };
+              expect(publishEndpointResp.status, JSON.stringify(publishEndpointBody)).toBe(200);
               expect(publishEndpointBody.ok).toBe(true);
               expect(publishEndpointBody.url).toBe('https://github.com/test-user/sample-plugin');
 

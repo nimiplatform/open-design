@@ -20,7 +20,8 @@
 
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -207,7 +208,7 @@ describe('run event-buffer truncation vs artifact verdict (HTTP)', () => {
 
 async function writeArtifactThenFloodClaude(dir: string, name: string, flood: number): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-trunc'); process.exit(0); }
 if (process.argv.includes('--help')) { console.log('Usage: claude -p [--add-dir DIR]'); process.exit(0); }
@@ -227,9 +228,7 @@ for (let i = 0; i < ${flood}; i++) {
   W({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 't' + i + ' ' } } });
 }
 process.exit(1); // non-zero, no clean turn_end
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

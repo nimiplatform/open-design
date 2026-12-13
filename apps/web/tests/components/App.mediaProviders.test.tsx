@@ -50,8 +50,10 @@ vi.mock('../../src/router', () => ({
 }));
 
 vi.mock('../../src/components/EntryView', () => ({
-  EntryView: ({ onOpenSettings }: { onOpenSettings: (section?: 'execution' | 'media') => void }) => (
+  EntryView: ({ onOpenSettings }: { onOpenSettings: (section?: 'execution' | 'media' | 'general') => void }) => (
     <div>
+      <button type="button" onClick={() => onOpenSettings('general')}>Open general settings</button>
+      <button type="button" onClick={() => onOpenSettings('execution')}>Open chat settings</button>
       <button type="button" onClick={() => onOpenSettings('media')}>
         Open media settings
       </button>
@@ -101,6 +103,9 @@ vi.mock('../../src/components/SettingsDialog', () => ({
         }
       >
         Save media provider
+      </button>
+      <button type="button" onClick={() => onPersist({ ...initial, onboardingCompleted: true })}>
+        Save preferences
       </button>
       <button type="button" onClick={onClose}>
         Close settings
@@ -234,7 +239,45 @@ describe('App media provider sync flows', () => {
     });
   });
 
-  it('forces a media provider sync when settings are saved', async () => {
+  it.each([
+    ['Open chat settings', 'main'],
+    ['Open media settings', 'image'],
+  ])('hands %s to the selected Nimi slot without saving provider settings', async (button, slot) => {
+    const openModels = vi.fn();
+    const shell = Object.assign(document.createElement('nimi-shell'), { openModelDrawer: openModels });
+    document.body.appendChild(shell);
+    try {
+      render(<App />);
+      const control = await screen.findByRole('button', { name: button });
+      mockedSyncMediaProvidersToDaemon.mockClear();
+      mockedSaveConfig.mockClear();
+      fireEvent.click(control);
+      expect(openModels).toHaveBeenCalledExactlyOnceWith(slot);
+      expect(screen.queryByRole('dialog', { name: 'Settings dialog' })).toBeNull();
+      expect(mockedSaveConfig).not.toHaveBeenCalled();
+      expect(mockedSyncMediaProvidersToDaemon).not.toHaveBeenCalled();
+    } finally {
+      shell.remove();
+    }
+  });
+
+  it('does not overwrite existing media configuration from a Nimi preference save', async () => {
+    mockedLoadConfig.mockReturnValue({
+      ...baseConfig, agentId: 'nimi', mode: 'daemon',
+      mediaProviders: { openai: { apiKey: '', apiKeyConfigured: true, baseUrl: 'https://example.invalid' } },
+    });
+    render(<App />);
+    await waitFor(() => expect(mockedMergeDaemonConfig).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Open general settings' }));
+    const save = await screen.findByRole('button', { name: 'Save preferences' });
+    mockedSyncConfigToDaemon.mockClear();
+    mockedSyncMediaProvidersToDaemon.mockClear();
+    fireEvent.click(save);
+    await waitFor(() => expect(mockedSyncConfigToDaemon).toHaveBeenCalled());
+    expect(mockedSyncMediaProvidersToDaemon).not.toHaveBeenCalled();
+  });
+
+  it('syncs provider changes when a settings page saves the app config', async () => {
     mockedLoadConfig.mockReturnValue({
       ...baseConfig,
       onboardingCompleted: true,
@@ -242,7 +285,7 @@ describe('App media provider sync flows', () => {
     });
 
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open media settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open general settings' }));
 
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: 'Settings dialog' })).toBeTruthy();

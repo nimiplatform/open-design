@@ -38,17 +38,8 @@ type ProjectFilesResponse = {
   }>;
 };
 
-type ProviderConnectionResponse = {
-  kind: string;
-  latencyMs: number;
-  model?: string;
-  ok: boolean;
-  sample?: string;
-  status?: number;
-};
-
 describe('tools-dev pure inspect smoke', () => {
-  test('runs a namespace-isolated web/daemon runtime with a mocked OpenAI provider and artifact file', async () => {
+  test('persists an artifact in the isolated daemon without exposing direct provider probes', async () => {
     const suite = await createSmokeSuite('tools-dev-provider');
     const mock = await createMockOpenAiServer({ model: 'e2e-smoke-model' });
 
@@ -112,22 +103,29 @@ describe('tools-dev pure inspect smoke', () => {
           const rawHtml = await requestText(webUrl, `/api/projects/${encodeURIComponent(project.project.id)}/raw/index.html`);
           expect(rawHtml).toContain('data-e2e="pure-inspect-smoke"');
 
-          const connection = await requestJson<ProviderConnectionResponse>(webUrl, '/api/test/connection', {
-            body: {
-              apiKey: 'sk-e2e-placeholder',
-              baseUrl: mock.baseUrl,
-              mode: 'provider',
-              model: 'e2e-smoke-model',
-              protocol: 'openai',
-            },
-          });
-          expect(connection.ok).toBe(true);
-          expect(connection.kind).toBe('success');
-          expect(connection.sample).toBe('ok');
-          expect(mock.requests().map((request) => request.path)).toEqual(['/v1/models', '/v1/chat/completions']);
+          // The Nimi workspace has no browser-supplied provider connection
+          // or catalog endpoint. Neither request may reach the mock provider.
+          const probes = [];
+          for (const path of ['/api/test/connection', '/api/provider/models']) {
+            const response = await fetch(new URL(path, webUrl), {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                apiKey: 'sk-e2e-placeholder',
+                baseUrl: mock.baseUrl,
+                mode: 'provider',
+                model: 'e2e-smoke-model',
+                protocol: 'openai',
+              }),
+            });
+            await response.body?.cancel();
+            expect(response.status, path).toBe(404);
+            probes.push({ path, status: response.status });
+          }
+          expect(mock.requests()).toEqual([]);
 
           await suite.report.json('summary.json', {
-            connection,
+            probes,
             files: files.files.map((entry) => ({
               artifactManifest: entry.artifactManifest,
               kind: entry.kind,

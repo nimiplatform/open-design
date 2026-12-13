@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   importGitHubDesignSystemProject,
@@ -37,7 +39,7 @@ describe('importGitHubDesignSystemProject', () => {
   let fixtureRoot: string;
   let tmpRoot: string;
   let userDesignSystemsRoot: string;
-  let fakeGit: string;
+  let commit: string;
 
   beforeEach(() => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'od-ds-github-import-'));
@@ -58,36 +60,26 @@ describe('importGitHubDesignSystemProject', () => {
     fs.writeFileSync(path.join(fixtureRoot, 'src', 'styles', 'tokens.css'), ':root { --primary: #22c55e; }');
     fs.writeFileSync(path.join(fixtureRoot, 'src', 'components', 'Card.tsx'), 'export function Card() {}');
 
-    fakeGit = path.join(tempRoot, 'fake-git.sh');
-    fs.writeFileSync(
-      fakeGit,
-      `#!/bin/sh
-set -eu
-if [ "$1" = "clone" ]; then
-  target=""
-  for arg in "$@"; do target="$arg"; done
-  mkdir -p "$target"
-  cp -R "$FAKE_GIT_SOURCE"/. "$target"/
-  exit 0
-fi
-if [ "$1" = "-C" ] && [ "$3" = "rev-parse" ] && [ "$4" = "--abbrev-ref" ]; then
-  printf 'main\\n'
-  exit 0
-fi
-if [ "$1" = "-C" ] && [ "$3" = "rev-parse" ] && [ "$4" = "HEAD" ]; then
-  printf 'abc123def456\\n'
-  exit 0
-fi
-echo "unexpected git args: $*" >&2
-exit 1
-`,
-    );
-    fs.chmodSync(fakeGit, 0o755);
-    process.env.FAKE_GIT_SOURCE = fixtureRoot;
+    // Exercise git clone and rev-parse on Windows as well as POSIX. Only
+    // local file transport is allowed, even if the URL mapping fails.
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(tempRoot, 'empty.gitconfig'));
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file');
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(fixtureRoot).href}.insteadOf`);
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'https://github.com/acme/design-kit.git');
+    const git = (...args: string[]) => execFileSync('git', args, {
+      cwd: fixtureRoot, encoding: 'utf8', windowsHide: true,
+    });
+    git('init', '-q', '-b', 'main');
+    git('add', 'README.md', 'package.json', 'src');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+      'commit', '-qm', 'Add design kit');
+    commit = git('rev-parse', 'HEAD').trim();
   });
 
   afterEach(() => {
-    delete process.env.FAKE_GIT_SOURCE;
+    vi.unstubAllEnvs();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
@@ -97,7 +89,6 @@ exit 1
       tmpRoot,
       userDesignSystemsRoot,
       {
-        gitBin: fakeGit,
         now: new Date('2026-05-18T10:00:00.000Z'),
         importMode: 'normalized',
         craftApplies: ['color'],
@@ -113,7 +104,7 @@ exit 1
         type: 'github',
         url: 'https://github.com/acme/design-kit.git',
         branch: 'main',
-        commit: 'abc123def456',
+        commit,
         importedAt: '2026-05-18T10:00:00.000Z',
       },
       files: {
