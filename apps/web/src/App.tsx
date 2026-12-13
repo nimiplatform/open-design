@@ -999,6 +999,20 @@ export function App() {
 
 function AppInner() {
   const { t, locale } = useI18n();
+  useEffect(() => {
+    const shell = getNimiShell();
+    const slots = shell?.bootstrap.aiSlots;
+    if (!shell || !slots) return;
+    const labels: Record<string, string> = {
+      main: t('inlineSwitcher.chipTitle'),
+      image: t('settings.byokImageModel'),
+      video: t('settings.byokVideoModel'),
+      speech: t('settings.byokSpeechModel'),
+      sfx: t('newproj.audioKindSfx'),
+      music: t('newproj.audioKindMusic'),
+    };
+    shell.setDeclaredSlots(slots.map(slot => ({ ...slot, label: labels[slot.slotId] ?? slot.label })));
+  }, [t]);
   const [amrWebOpenFailed, setAmrWebOpenFailed] = useState(false);
   useEffect(() => { const listener = () => setAmrWebOpenFailed(true); window.addEventListener('amr-web-intent-error', listener); return () => window.removeEventListener('amr-web-intent-error', listener); }, []);
   const iframeKeepAlivePool = useIframeKeepAlivePool();
