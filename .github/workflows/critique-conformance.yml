@@ -1,14 +1,10 @@
-# Nightly Critique Theater conformance run (Phase 16).
+# On-demand Critique Theater conformance run (Phase 16).
 #
 # Feeds every registered adapter through the conformance harness and
 # writes one ConformanceDay row per adapter into the daemon's data
 # directory. The /api/critique/conformance route reads the rolling
 # 14-day window and surfaces the ratchet's promote / hold / demote
 # recommendation.
-#
-# Cadence: 03:00 UTC every day. The schedule is intentionally outside
-# the busy generation window so the cron does not contend with real
-# user runs for adapter rate-limit budgets.
 #
 # Operator workflow: a follow-up workflow consumes
 # /api/critique/conformance and either auto-flips
@@ -18,13 +14,11 @@
 name: critique-conformance
 
 on:
-  schedule:
-    - cron: '0 3 * * *'
   workflow_dispatch: {}
 
 jobs:
   run:
-    name: nightly conformance + ratchet snapshot
+    name: conformance + ratchet snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -53,7 +47,7 @@ jobs:
       # The full adapter sweep lives in a follow-up that wires every
       # production agent CLI into the harness; here we drive the
       # synthetic-good and synthetic-bad fixtures so the workflow
-      # proves the cron plumbing end-to-end (install + build + harness
+      # checks the workflow end-to-end (install + build + harness
       # invocation + history write) without depending on every adapter
       # binary being installable in the CI image. The runner exits
       # non-zero on any thrown error so the workflow fails loudly

@@ -1,11 +1,9 @@
 name: main-prerelease-win-smoke
 
-# Keep the Windows packaged prerelease path continuously exercised from main.
+# Exercise the Windows packaged prerelease path on demand.
 # This intentionally does not prepare, reserve, or publish release metadata: a
 # stale workspace version must not prevent the product smoke from starting.
 on:
-  schedule:
-    - cron: "0 23 * * *" # 07:00 Asia/Shanghai, before the 09:00 release cuts
   workflow_dispatch:
     inputs:
       smoke_profile:
@@ -47,7 +45,7 @@ jobs:
       - name: Checkout canary ref
         uses: actions/checkout@v6.0.2
         with:
-          # Manual runs test the exact dispatched revision; scheduled canaries keep following main.
+          # Manual runs test the dispatched revision.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'main' }}
           fetch-depth: 0
 

@@ -33,8 +33,6 @@ name: PR author inactivity
 # inline — is what starts the inactivity clock.
 
 on:
-  schedule:
-    - cron: '0 */6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

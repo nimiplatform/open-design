@@ -1,6 +1,6 @@
 name: bake-plugin-previews-gc
 
-# Weekly garbage collection of orphaned plugin-preview clips on R2 (spec slice
+# Manual garbage collection of orphaned plugin-preview clips on R2 (spec slice
 # 4b). Preview clips are immutable + content-addressed, so the bucket only grows;
 # this prunes clips that NO live build references. The protected set is the union
 # of object keys named by every git tag's manifest, every live release/** branch
@@ -12,8 +12,6 @@ name: bake-plugin-previews-gc
 # only after eyeballing a few dry-run deletion lists.
 
 on:
-  schedule:
-    - cron: '0 6 * * 1' # Mondays 06:00 UTC
   workflow_dispatch:
     inputs:
       delete:

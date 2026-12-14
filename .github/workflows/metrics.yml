@@ -1,8 +1,6 @@
 name: github-metrics
 
 on:
-  schedule:
-    - cron: '15 0 * * *'
   workflow_dispatch:
 
 permissions:
