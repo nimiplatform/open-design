@@ -1447,7 +1447,8 @@ const PLUGIN_LOCKFILE_PATH = path.join(RUNTIME_DATA_DIR, 'od-plugin-lock.json');
 // predictable; only this canonical alias is used for symlink-aware checks.
 const RUNTIME_DATA_DIR_CANONICAL = (() => {
   try {
-    return fs.realpathSync(RUNTIME_DATA_DIR);
+    // Match fs.promises.realpath for project locations, including Windows 8.3 aliases.
+    return fs.realpathSync.native(RUNTIME_DATA_DIR);
   } catch {
     return RUNTIME_DATA_DIR;
   }
