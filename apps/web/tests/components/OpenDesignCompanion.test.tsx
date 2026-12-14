@@ -51,6 +51,20 @@ it('opens the model list for an unscoped configuration error without resending a
   expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/runs')).toHaveLength(1);
 });
 
+it('keeps a project error and the draft when a model changes', async () => {
+  render(<OpenDesignCompanion />);
+  await screen.findByText('brief.html');
+  const brief = screen.getByLabelText('Design brief') as HTMLTextAreaElement;
+  fireEvent.change(brief, { target: { value: 'A project draft' } });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: 'PROJECT_UNAVAILABLE' }, { status: 400 }));
+  fireEvent.click(screen.getByText('Send to project'));
+  const error = await screen.findByRole('alert');
+  act(() => { shell.dispatchEvent(new CustomEvent('nimi:slot-change', { detail: { slotId: 'main' } })); });
+  expect(screen.getByRole('alert')).toBe(error);
+  expect(brief.value).toBe('A project draft');
+  expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/runs')).toHaveLength(1);
+});
+
 it('keeps a brief on reconnect, separates project drafts and discards them on account switch', async () => {
   render(<OpenDesignCompanion />);
   const brief = await screen.findByLabelText('Design brief') as HTMLTextAreaElement;

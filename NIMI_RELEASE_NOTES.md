@@ -1,4 +1,4 @@
-# OpenDesign 0.27.3 for Nimi
+# OpenDesign 0.27.4 for Nimi
 
 Describe a prototype, slide deck or invitation, review the proposed changes and preview the resulting files beside the conversation. Export a standalone HTML copy to share.
 

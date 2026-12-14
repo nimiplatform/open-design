@@ -51,6 +51,8 @@ export function OpenDesignCompanion() {
   return view ? <ProjectWorkspace key={view} connected={connected} /> : null;
 }
 
+const modelConfigurationError = /AI_CONFIG|MODEL_UNCONFIGURED/i;
+
 type BriefRequest = { id: string; conversationId: string | null };
 
 function ProjectWorkspace({ connected }: { connected: boolean }) {
@@ -68,19 +70,18 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
   const [run, setRun] = useState('');
   const [statusUnknown, setStatusUnknown] = useState(false);
   const [error, setError] = useState('');
-  const needsModels = /AI_CONFIG|MODEL_UNCONFIGURED/i.test(error);
+  const needsModels = modelConfigurationError.test(error);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{ url: string; file: WorkspaceFile } | null>(null);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [project]);
   useEffect(() => {
-    if (!needsModels) return;
     const shell = getNimiShell();
-    const clearModelIssue = () => setError(current => current === error ? '' : current);
+    const clearModelIssue = () => setError(current => modelConfigurationError.test(current) ? '' : current);
     shell?.addEventListener('nimi:slot-change', clearModelIssue);
     return () => shell?.removeEventListener('nimi:slot-change', clearModelIssue);
-  }, [needsModels, error]);
+  }, []);
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview.url);
   }, [preview]);
