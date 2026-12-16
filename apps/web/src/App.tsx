@@ -478,10 +478,8 @@ function clearStaleAmrModelChoiceOnProfileChange(
 }
 
 /**
- * Active Cloud sign-out is an account boundary for Cloud-owned execution
- * state. Local BYOK credentials and provider choices belong to this install,
- * not the signed-in Cloud account, so keep them available when onboarding asks
- * the user to choose an execution path again.
+ * Signing out only resets Cloud-owned execution state. A Nimi workspace
+ * keeps its runtime throughout collaboration sign-out and sign-in.
  */
 export function resetExecutionConfigAfterSignOut(config: AppConfig): AppConfig {
   const selectedAmrProfile = config.agentCliEnv?.[AMR_AGENT_ID]?.[AMR_PROFILE_ENV_KEY];
@@ -489,7 +487,7 @@ export function resetExecutionConfigAfterSignOut(config: AppConfig): AppConfig {
     ...config,
     onboardingCompleted: false,
     mode: DEFAULT_CONFIG.mode,
-    agentId: null,
+    agentId: config.agentId === 'nimi' ? 'nimi' : null,
     agentModels: {},
     // The selected backend is an app preference, while the other CLI env
     // entries can contain account credentials. Keep the backend when signing
@@ -2681,6 +2679,7 @@ function AppInner() {
         saveConfig(next);
         if (
           daemonMediaProvidersResult.status === 'ok'
+          && next.agentId !== 'nimi'
           && migratedLocalMediaProviders
           && hasAnyConfiguredProvider(next.mediaProviders)
         ) {
@@ -3143,7 +3142,8 @@ function AppInner() {
     saveConfig(persisted);
     setConfig(persisted);
     const shouldSyncMediaProviders =
-      daemonMediaProvidersFetchState === 'ok'
+      persisted.agentId !== 'nimi'
+      && daemonMediaProvidersFetchState === 'ok'
       && shouldSyncMediaProvidersOnSave(persisted.mediaProviders, {
         force: options?.forceMediaProviderSync,
       });
@@ -3250,8 +3250,10 @@ function AppInner() {
       // local selection or acknowledge the action in another route/identity.
       throw new Error('Cloud configuration acknowledgement no longer owns the active selection');
     }
-    latestPersistedConfigRef.current = next;
+    // Keep the previous selection authoritative if browser storage refuses
+    // the write. A later local selection reads this ref.
     saveConfig(next);
+    latestPersistedConfigRef.current = next;
     setConfig(next);
   }, []);
 
@@ -6146,12 +6148,12 @@ function AppInner() {
           daemonLive={daemonLive}
           onModeChange={handleModeChange}
           onAgentChange={handleAgentChange}
-          onSwitchToCloud={handleSwitchToCloud}
+          onSwitchToCloud={config.agentId === 'nimi' ? undefined : handleSwitchToCloud}
           onAgentModelChange={handleAgentModelChange}
           onApiModelChange={handleApiModelChange}
           onRefreshAgents={refreshAgents}
           onOpenSettings={openSettings}
-          onOpenAmrSettings={openAmrSettings}
+          onOpenAmrSettings={config.agentId === 'nimi' ? undefined : openAmrSettings}
           onOpenMcpSettings={openMcpSettings}
           onBrowsePlugins={openPluginRegistry}
           onOpenConnectors={openConnectorIntegrations}

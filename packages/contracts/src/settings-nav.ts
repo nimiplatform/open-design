@@ -7,8 +7,8 @@
 // users hunting for it found nothing (V0.19.1 acceptance bug recvre8FrTE2Oa).
 //
 // Every such destination must be spelled here, once, and every producer must
-// read it from here rather than inlining its own guess. Each constant's value
-// is the ENGLISH label the app renders, so it stays verifiable:
+// read it from here rather than inlining its own guess. Use the English
+// label of the surface that owns the destination, including the Nimi shell.
 // `e2e/tests/settings-nav-copy.test.ts` resolves the labels the UI ACTUALLY
 // RENDERS as navigation and fails the build when a constant names something
 // unreachable.
@@ -22,19 +22,13 @@
 // under its own translation, so a destination quoted to the user in another
 // language should be the translation of this label, not this literal.
 
-/** How a destination is written when pointing a user at it: `Settings → Media providers`. */
+/** Format a path such as `Integrations → MCP`. */
 export function destinationPath(...segments: readonly string[]): string {
   return segments.join(' → ');
 }
 
-/** The Settings nav item where media/API-generation credentials are entered — `settings.mediaProviders`. */
-export const SETTINGS_MEDIA_PROVIDERS = 'Media providers';
-
-/** `Settings → Media providers` — the destination for every missing-credential error. */
-export const SETTINGS_MEDIA_PROVIDERS_PATH = destinationPath(
-  'Settings',
-  SETTINGS_MEDIA_PROVIDERS,
-);
+/** The Nimi button opens the model selections for each media capability. */
+export const SETTINGS_MEDIA_PROVIDERS_PATH = destinationPath('Nimi', 'AI Models');
 
 /** The top-level Integrations view — `entry.navIntegrations`. NOT a Settings section. */
 export const INTEGRATIONS = 'Integrations';

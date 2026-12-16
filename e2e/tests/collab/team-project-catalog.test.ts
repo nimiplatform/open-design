@@ -1,6 +1,7 @@
 // @vitest-environment node
 
-import { access, chmod, readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 
@@ -223,8 +224,7 @@ process.exit(1);
 `,
     'utf8',
   );
-  await chmod(path, 0o755);
-  return path;
+  return makeNodeFixtureExecutable(path);
 }
 
 describe('team shared-project catalog', () => {

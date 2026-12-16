@@ -66,33 +66,28 @@ vi.mock('../../src/components/EntryView', () => ({
 
 vi.mock('../../src/components/ProjectView', () => ({
   // This seam isolates App's real configuration owner and real syncConfigToDaemon.
-  // Until the new receipt callback is wired, exercise the exact existing pair of
-  // App callbacks used by the old production Cloud action. Neither path stubs
-  // persistence or supplies its own successful result.
   ProjectView: (props: {
     config: AppConfig;
-    onModeChange: (mode: AppConfig['mode']) => void;
+    onOpenAmrSettings?: () => void;
     onAgentChange: (agentId: string) => void;
     onSwitchToCloud?: () => Promise<void>;
   }) => {
     const [receipt, setReceipt] = useState('idle');
+    const { onSwitchToCloud } = props;
     return <>
       <output data-testid="configuration">{props.config.mode}:{props.config.agentId}</output>
       <output data-testid="receipt">{receipt}</output>
       <button onClick={() => props.onAgentChange('claude')}>Select another local agent</button>
-      <button onClick={async () => {
+      {props.onOpenAmrSettings && <button onClick={props.onOpenAmrSettings}>Cloud settings</button>}
+      {onSwitchToCloud && <button onClick={async () => {
         setReceipt('pending');
         try {
-          if (props.onSwitchToCloud) await props.onSwitchToCloud();
-          else {
-            props.onModeChange('daemon');
-            await props.onAgentChange('amr');
-          }
+          await onSwitchToCloud();
           setReceipt('success');
         } catch {
           setReceipt('error');
         }
-      }}>Request Cloud configuration</button>
+      }}>Request Cloud configuration</button>}
     </>;
   },
 }));
@@ -347,6 +342,14 @@ describe('App OPEND-3205 Cloud persistence receipt', () => {
     resetWorkspaceDirectoryCache();
   });
 
+
+  it('omits Cloud switching and setup for projects using Nimi', async () => {
+    vi.mocked(loadConfig).mockReturnValue({ ...baseConfig, mode: 'daemon', agentId: 'nimi' });
+    render(<App />);
+    expect(await screen.findByTestId('configuration')).toHaveTextContent('daemon:nimi');
+    expect(screen.queryByRole('button', { name: 'Request Cloud configuration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cloud settings' })).toBeNull();
+  });
 
   it.each([['successful persistence', 200], ['rejected persistence', 503]] as const)(
     'does not acknowledge or select Cloud before %s completes', async (_label, status) => {

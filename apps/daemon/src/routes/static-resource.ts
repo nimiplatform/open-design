@@ -1089,7 +1089,8 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
       if (req.headers.origin === 'null') {
         res.header('Access-Control-Allow-Origin', '*');
       }
-      await res.type(mimeFor(target)).sendFile(target);
+      // A hidden application data directory is not part of the asset path.
+      await res.type(mimeFor(target)).sendFile(path.relative(assetsRoot, target), { root: assetsRoot });
     } catch (err: any) {
       res.status(500).type('text/plain').send(String(err));
     }

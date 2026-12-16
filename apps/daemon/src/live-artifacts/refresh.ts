@@ -613,7 +613,12 @@ function compactExecOutput(value: string): string[] {
 
 async function runGit(projectPath: string, args: string[], signal: AbortSignal | undefined): Promise<string> {
   try {
-    const result = await execFileAsync('git', args, { cwd: projectPath, signal, timeout: 10_000, maxBuffer: 128 * 1024 });
+    // Scope every read to the project's own checkout. Git discovery would
+    // otherwise expose the enclosing repository's history and sibling files.
+    const result = await execFileAsync('git', [
+      '--no-optional-locks', '--git-dir', path.join(projectPath, '.git'),
+      '--work-tree', projectPath, ...args,
+    ], { cwd: projectPath, signal, timeout: 10_000, maxBuffer: 128 * 1024 });
     return result.stdout.toString();
   } catch (error) {
     const maybeError = error as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string; code?: unknown };

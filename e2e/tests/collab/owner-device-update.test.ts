@@ -83,63 +83,79 @@ test('OPEND-3493: a second owner device approves updates and continues publishin
           await seed(cUrl, MEMBER);
           await expect.poll(async () => (await requestJson<Status>(cUrl, statusPath, { headers: headers(MEMBER) })).materializedVersion ?? 0, { timeout: 30_000 }).toBeGreaterThan(0);
           const initialVersion = Number((await requestJson<Status>(cUrl, statusPath, { headers: headers(MEMBER) })).materializedVersion);
-          await expect.poll(() => hub.eventSubscriberCount(OWNER.memberId), { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
-          await expect.poll(() => hub.eventSubscriberCount(MEMBER.memberId), { timeout: 20_000 }).toBeGreaterThan(0);
-          const checkpoint = hub.eventLog.length;
-          await upload(aUrl, v2);
-          await requestJson(aUrl, `/api/projects/${id}/collab/publish`, { headers: headers(OWNER), method: 'POST' });
-          await expect.poll(() => hub.eventLog.slice(checkpoint).some(event => event.type === 'project-content-changed' && event.projectId === id && (event.version ?? 0) > initialVersion), { timeout: 30_000 }).toBe(true);
-          // Control must actually receive v2 before judging the same-account B.
-          await expect.poll(() => read(cUrl, MEMBER), { timeout: 30_000 }).toEqual({ status: 200, content: v2 });
-          type Update = { state: string; latestVersion: number; localVersion: number; promptSuppressedUntil: number | null };
-          const updatePath = `/api/projects/${id}/collab/update`;
-          async function action(input: Record<string, unknown>) {
-            return (await requestJson<{ update: Update }>(bUrl, updatePath, { headers: headers(OWNER), method: 'POST', body: input })).update;
-          }
-          // The event records an offer; neither SSE nor an unapproved pull may overwrite.
-          await expect.poll(async () => (await requestJson<{ ownedContentUpdate: Update }>(bUrl, statusPath, { headers: headers(OWNER) })).ownedContentUpdate.state, { timeout: 20_000 }).toBe('confirmation_required');
-          expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v1 });
-          const unapproved = await fetch(new URL(`/api/projects/${id}/collab/pull`, bUrl), { method: 'POST', headers: headers(OWNER) });
-          expect(unapproved.status).toBe(409);
-          const denied = await fetch(new URL(updatePath, cUrl), { method: 'POST', headers: { ...headers(MEMBER), 'content-type': 'application/json' }, body: JSON.stringify({ action: 'accept', version: initialVersion }) });
-          expect(denied.status).toBe(403);
-          let offered = await action({ action: 'check', manual: true });
-          let dismissed = await action({ action: 'dismiss', version: offered.latestVersion });
-          // A concurrent publication invalidates only the exact old offer. Recheck
-          // that newer offer rather than expecting stale consent to dismiss it.
-          for (let attempt = 0; dismissed.state !== 'ignored' && attempt < 3; attempt++) {
-            expect(dismissed).toMatchObject({ state: 'confirmation_required', localVersion: offered.localVersion });
-            expect(dismissed.latestVersion).toBeGreaterThan(offered.latestVersion);
+          // A billing read only leases the hub for a minute. Keep the same
+          // workspace event streams open as three live clients while the
+          // owner reviews the update and the member receives later edits.
+          const subscriptions = new AbortController();
+          try {
+            for (const [url, identity] of [[aUrl, OWNER], [bUrl, OWNER], [cUrl, MEMBER]] as const) {
+              const stream = await fetch(new URL('/api/workspace/events', url), {
+                headers: { ...headers(identity), accept: 'text/event-stream' },
+                signal: subscriptions.signal,
+              });
+              expect(stream.status).toBe(200);
+              expect(stream.headers.get('content-type')).toContain('text/event-stream');
+            }
+            await expect.poll(() => hub.eventSubscriberCount(OWNER.memberId), { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+            await expect.poll(() => hub.eventSubscriberCount(MEMBER.memberId), { timeout: 20_000 }).toBeGreaterThan(0);
+            const checkpoint = hub.eventLog.length;
+            await upload(aUrl, v2);
+            await requestJson(aUrl, `/api/projects/${id}/collab/publish`, { headers: headers(OWNER), method: 'POST' });
+            await expect.poll(() => hub.eventLog.slice(checkpoint).some(event => event.type === 'project-content-changed' && event.projectId === id && (event.version ?? 0) > initialVersion), { timeout: 30_000 }).toBe(true);
+            // Control must actually receive v2 before judging the same-account B.
+            await expect.poll(() => read(cUrl, MEMBER), { timeout: 30_000 }).toEqual({ status: 200, content: v2 });
+            type Update = { state: string; latestVersion: number; localVersion: number; promptSuppressedUntil: number | null };
+            const updatePath = `/api/projects/${id}/collab/update`;
+            async function action(input: Record<string, unknown>) {
+              return (await requestJson<{ update: Update }>(bUrl, updatePath, { headers: headers(OWNER), method: 'POST', body: input })).update;
+            }
+            // The event records an offer; neither SSE nor an unapproved pull may overwrite.
+            await expect.poll(async () => (await requestJson<{ ownedContentUpdate: Update }>(bUrl, statusPath, { headers: headers(OWNER) })).ownedContentUpdate.state, { timeout: 20_000 }).toBe('confirmation_required');
             expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v1 });
-            offered = await action({ action: 'check', manual: true });
-            dismissed = await action({ action: 'dismiss', version: offered.latestVersion });
+            const unapproved = await fetch(new URL(`/api/projects/${id}/collab/pull`, bUrl), { method: 'POST', headers: headers(OWNER) });
+            expect(unapproved.status).toBe(409);
+            const denied = await fetch(new URL(updatePath, cUrl), { method: 'POST', headers: { ...headers(MEMBER), 'content-type': 'application/json' }, body: JSON.stringify({ action: 'accept', version: initialVersion }) });
+            expect(denied.status).toBe(403);
+            let offered = await action({ action: 'check', manual: true });
+            let dismissed = await action({ action: 'dismiss', version: offered.latestVersion });
+            // A concurrent publication invalidates only the exact old offer. Recheck
+            // that newer offer rather than expecting stale consent to dismiss it.
+            for (let attempt = 0; dismissed.state !== 'ignored' && attempt < 3; attempt++) {
+              expect(dismissed).toMatchObject({ state: 'confirmation_required', localVersion: offered.localVersion });
+              expect(dismissed.latestVersion).toBeGreaterThan(offered.latestVersion);
+              expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v1 });
+              offered = await action({ action: 'check', manual: true });
+              dismissed = await action({ action: 'dismiss', version: offered.latestVersion });
+            }
+            expect(dismissed).toMatchObject({ state: 'ignored', latestVersion: offered.latestVersion });
+            expect((await action({ action: 'check' })).state).toBe('ignored');
+            const reoffered = await action({ action: 'check', manual: true });
+            const checkpointCommands = hub.commandLog.length;
+            const accepted = await action({ action: 'accept', version: reoffered.latestVersion, dontPromptFor24h: true });
+            expect(accepted.state).toBe('up_to_date');
+            expect(accepted.promptSuppressedUntil).toBeGreaterThan(Date.now());
+            expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v2 });
+            const history = await requestJson<{ versions: Array<{ id: string; source: string; current: boolean }> }>(bUrl, `/api/projects/${id}/files/index.html/versions`, { headers: headers(OWNER) });
+            expect(history.versions.filter(v => v.source === 'sync').length).toBeGreaterThanOrEqual(2);
+            const previous = history.versions.find(v => !v.current);
+            expect(previous).toBeDefined();
+            // Real child-process debounce cannot use this test process's fake clock.
+            const observeUntil = Date.now() + 2_000;
+            while (Date.now() < observeUntil) await requestJson(bUrl, statusPath, { headers: headers(OWNER) });
+            const echoed = hub.commandLog.slice(checkpointCommands).filter(entry => entry.args[0] === 'resource' && entry.args[1] === 'push' && entry.args[4]?.startsWith(b.dataDir) === true);
+            expect(echoed).toHaveLength(0);
+            const v3 = '<!doctype html><html><body>B continues on this device</body></html>';
+            const edits = hub.commandLog.length;
+            await upload(bUrl, v3);
+            await hub.waitForCommand(entry => hub.commandLog.indexOf(entry) >= edits && entry.args[0] === 'resource' && entry.args[1] === 'push' && entry.args[4]?.startsWith(b.dataDir) === true, 20_000);
+            await expect.poll(() => read(cUrl, MEMBER), { timeout: 20_000 }).toEqual({ status: 200, content: v3 });
+            await requestJson(bUrl, `/api/projects/${id}/files/index.html/versions/${previous!.id}/restore`, { method: 'POST', headers: headers(OWNER), body: {} });
+            expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v1 });
+            await expect.poll(() => read(cUrl, MEMBER), { timeout: 20_000 }).toEqual({ status: 200, content: v1 });
+            await b.report.json('owner-device-update.json', { offered, accepted, echoPushes: echoed.length, laterEditPublished: true, htmlHistoryRestored: true });
+          } finally {
+            subscriptions.abort();
           }
-          expect(dismissed).toMatchObject({ state: 'ignored', latestVersion: offered.latestVersion });
-          expect((await action({ action: 'check' })).state).toBe('ignored');
-          const reoffered = await action({ action: 'check', manual: true });
-          const checkpointCommands = hub.commandLog.length;
-          const accepted = await action({ action: 'accept', version: reoffered.latestVersion, dontPromptFor24h: true });
-          expect(accepted.state).toBe('up_to_date');
-          expect(accepted.promptSuppressedUntil).toBeGreaterThan(Date.now());
-          expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v2 });
-          const history = await requestJson<{ versions: Array<{ id: string; source: string; current: boolean }> }>(bUrl, `/api/projects/${id}/files/index.html/versions`, { headers: headers(OWNER) });
-          expect(history.versions.filter(v => v.source === 'sync').length).toBeGreaterThanOrEqual(2);
-          const previous = history.versions.find(v => !v.current);
-          expect(previous).toBeDefined();
-          // Real child-process debounce cannot use this test process's fake clock.
-          const observeUntil = Date.now() + 2_000;
-          while (Date.now() < observeUntil) await requestJson(bUrl, statusPath, { headers: headers(OWNER) });
-          const echoed = hub.commandLog.slice(checkpointCommands).filter(entry => entry.args[0] === 'resource' && entry.args[1] === 'push' && entry.args[4]?.startsWith(b.dataDir) === true);
-          expect(echoed).toHaveLength(0);
-          const v3 = '<!doctype html><html><body>B continues on this device</body></html>';
-          const edits = hub.commandLog.length;
-          await upload(bUrl, v3);
-          await hub.waitForCommand(entry => hub.commandLog.indexOf(entry) >= edits && entry.args[0] === 'resource' && entry.args[1] === 'push' && entry.args[4]?.startsWith(b.dataDir) === true, 20_000);
-          await expect.poll(() => read(cUrl, MEMBER), { timeout: 20_000 }).toEqual({ status: 200, content: v3 });
-          await requestJson(bUrl, `/api/projects/${id}/files/index.html/versions/${previous!.id}/restore`, { method: 'POST', headers: headers(OWNER), body: {} });
-          expect(await read(bUrl, OWNER)).toEqual({ status: 200, content: v1 });
-          await expect.poll(() => read(cUrl, MEMBER), { timeout: 20_000 }).toEqual({ status: 200, content: v1 });
-          await b.report.json('owner-device-update.json', { offered, accepted, echoPushes: echoed.length, laterEditPublished: true, htmlHistoryRestored: true });
         }, options(c, MEMBER));
       }, options(b, OWNER));
     }, options(a, OWNER));

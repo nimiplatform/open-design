@@ -47,7 +47,37 @@ describe('motion reference parsing', () => {
   });
 });
 
+// Run the downloader as a real process. Windows CreateProcess cannot execute
+// a shell script, and the broker deliberately does not invoke a command shell.
+async function makeDownloaderProbe(root: string): Promise<string> {
+  if (process.platform === 'win32') {
+    const compiler = path.join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
+    const source = path.join(root, 'DownloaderProbe.cs');
+    const executable = path.join(root, 'probe.exe');
+    await writeFile(source, `class DownloaderProbe {
+  public static int Main(string[] args) {
+    string log = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "ytdlp-args.txt");
+    System.IO.File.WriteAllLines(log, args);
+    System.Console.Error.WriteLine("does not pass filter");
+    return 1;
+  }
+}`);
+    const result = spawnSync(compiler, ['/nologo', '/out:' + executable, source], { windowsHide: true });
+    expect(result.status, String(result.error ?? result.stdout)).toBe(0);
+    return executable;
+  }
+  const executable = path.join(root, 'probe.sh');
+  await writeFile(executable, `#!/bin/sh
+printf '%s\\n' "$@" > "\${0%/*}/ytdlp-args.txt"
+echo "does not pass filter" >&2
+exit 1
+`, { mode: 0o755 });
+  return executable;
+}
+
 describe('buildMotionReference', () => {
+  let fake: string;
+  let argsFile: string;
   let project = '';
   let server: http.Server;
   let base = '';
@@ -61,6 +91,8 @@ describe('buildMotionReference', () => {
 
   beforeAll(async () => {
     project = await mkdtemp(path.join(os.tmpdir(), 'motion-ref-'));
+    fake = await makeDownloaderProbe(project);
+    argsFile = path.join(project, 'ytdlp-args.txt');
     // Two 2-second colour shots with a hard cut and a tone: a measurable reference.
     const made = spawnSync(ffmpegInstaller.path, ['-hide_banner', '-loglevel', 'error', '-y',
       '-f', 'lavfi', '-i', 'color=c=red:s=640x360:d=2:r=30',
@@ -122,8 +154,6 @@ describe('buildMotionReference', () => {
     // A direct file link has no page metadata, so yt-dlp rejects it before
     // writing anything. The plain fetch has to pick it up rather than telling
     // the user to upload a file they already linked.
-    const fake = path.join(project, 'fake-ytdlp.sh');
-    await writeFile(fake, '#!/bin/sh\necho "does not pass filter" >&2\nexit 1\n', { mode: 0o755 });
     process.env.OD_YTDLP_PATH = fake;
     try {
       const r = await buildMotionReference({ projectDir: project, source: `${base}/clip.mp4`, id: 'g2', fetchLink: loopbackFetch });
@@ -149,15 +179,13 @@ describe('buildMotionReference', () => {
   it('never hands a private or non-video-site link to the downloader', async () => {
     // yt-dlp makes its own requests outside the public-address guard, so a
     // loopback target or an arbitrary page must not reach it at all.
-    const marker = path.join(project, 'ytdlp-called');
-    const fake = path.join(project, 'spy-ytdlp.sh');
-    await writeFile(fake, `#!/bin/sh\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 });
+    await rm(argsFile, { force: true });
     process.env.OD_YTDLP_PATH = fake;
     try {
       for (const [source, id] of [[`${base}/clip.mp4`, 'p1'], ['http://127.0.0.1:1/watch', 'p2'], ['https://x.com.evil.example/post', 'p3']] as const) {
         await buildMotionReference({ projectDir: project, source, id }).catch(() => null);
       }
-      expect(await readFile(marker).then(() => true, () => false)).toBe(false);
+      await expect(readFile(argsFile)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       delete process.env.OD_YTDLP_PATH;
     }
@@ -176,9 +204,7 @@ describe('buildMotionReference', () => {
     const sink = http.createServer((_req, res) => { sinkHits += 1; res.writeHead(200, { 'content-type': 'video/mp4' }); res.end('x'); });
     await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve));
     const sinkPort = (sink.address() as AddressInfo).port;
-    const argsFile = path.join(project, 'ytdlp-args.txt');
-    const fake = path.join(project, 'args-ytdlp.sh');
-    await writeFile(fake, `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "${argsFile}"\nexit 1\n`, { mode: 0o755 });
+    await rm(argsFile, { force: true });
     const { startEgressProxy } = await import('../../src/media/egress-proxy.js');
     const proxy = await startEgressProxy();
     try {
@@ -199,7 +225,7 @@ describe('buildMotionReference', () => {
       // The real download path hands the downloader the proxy, not a bare URL.
       process.env.OD_YTDLP_PATH = fake;
       await buildMotionReference({ projectDir: project, source: 'https://x.com/a/status/1', id: 'sink' }).catch(() => null);
-      const args = await readFile(argsFile, 'utf8');
+      const args = (await readFile(argsFile, 'utf8')).replaceAll('\r\n', '\n');
       expect(args).toContain('--proxy');
       // The downloader gets a loopback proxy (its own instance per run), never a
       // bare connection to the caller's URL.

@@ -703,6 +703,9 @@ describe('ProjectView API empty response handling', () => {
     it('returns the comment to open when the daemon reports the run canceled', async () => {
       handOffSavedComment();
       mockedStreamViaDaemon.mockImplementation(async (options: DaemonStreamOptions) => {
+        options.onRunCreated?.('canceled-turn');
+        options.handlers.onDelta('Partial answer before the cancel.');
+        options.onCancelOrigin?.('user_stop');
         options.onRunStatus?.('canceled');
         options.handlers.onDone('Partial answer before the cancel.');
       });
@@ -712,6 +715,37 @@ describe('ProjectView API empty response handling', () => {
       await sendTestPrompt();
 
       await expectCommentReleasedToOpen();
+      await waitFor(() => {
+        expect(hasSavedAssistantMessage((message) => (
+          message.runId === 'canceled-turn' &&
+          message.runStatus === 'canceled' &&
+          message.cancelOrigin === 'user_stop' &&
+          message.content === 'Partial answer before the cancel.' &&
+          message.producedFiles?.length === 0
+        ))).toBe(true);
+      });
+    });
+
+    it('keeps a cancel before the first delta out of empty responses', async () => {
+      handOffSavedComment();
+      mockedStreamViaDaemon.mockImplementation(async (options: DaemonStreamOptions) => {
+        options.onRunCreated?.('cancel-before-text');
+        options.onCancelOrigin?.('user_stop');
+        options.onRunStatus?.('canceled');
+        options.handlers.onDone('');
+      });
+      renderProjectView();
+      await waitFor(() => expect(listedComments()).toBe('comment-1:open'));
+      await sendTestPrompt();
+      await expectCommentReleasedToOpen();
+      await waitFor(() => {
+        const writes = mockedSaveMessage.mock.calls.map((call) => call[2] as ChatMessage)
+          .filter((message) => message.runId === 'cancel-before-text');
+        expect(writes.at(-1)).toMatchObject({ runStatus: 'canceled', cancelOrigin: 'user_stop', producedFiles: [] });
+        expect(writes.some((message) => message.events?.some(
+          (event) => event.kind === 'status' && event.label === 'empty_response',
+        ))).toBe(false);
+      });
     });
 
     it('returns the comment to open when the user stops the run', async () => {
@@ -731,15 +765,25 @@ describe('ProjectView API empty response handling', () => {
     });
   });
 
+  function mockDesignReplyWithoutFiles(write?: AgentEvent) {
+    mockedStreamViaDaemon.mockImplementation(async ({ handlers, onRunCreated, onRunEventId, onRunStatus }) => {
+      onRunCreated?.('design-turn');
+      if (write) handlers.onAgentEvent(write);
+      onRunEventId?.('2');
+      // The daemon can deliver the text and terminal frames in one SSE read.
+      handlers.onDelta('hello');
+      handlers.onAgentEvent({ kind: 'text', text: 'hello' });
+      handlers.onArtifactCount?.(0);
+      onRunStatus?.('succeeded');
+      handlers.onDone('hello');
+    });
+  }
+
   it('keeps a text-only successful Design run as a report-only success', async () => {
     // Report-only turns (image analysis, audits) legitimately end with prose
     // and zero produced files (#5714, #5718). They must not be downgraded to
     // ARTIFACT_NOT_FOUND.
-    mockedStreamViaDaemon.mockImplementation(async (options: DaemonStreamOptions) => {
-      const { handlers } = options;
-      handlers.onDelta('hello');
-      handlers.onDone('hello');
-    });
+    mockDesignReplyWithoutFiles();
     renderProjectView();
 
     await sendTestPrompt();
@@ -750,8 +794,11 @@ describe('ProjectView API empty response handling', () => {
         hasSavedAssistantMessage(
           (message) =>
             message.runStatus === 'succeeded' &&
+            message.runId === 'design-turn' &&
+            message.lastRunEventId === '2' &&
+            message.content === 'hello' &&
+            message.producedFiles?.length === 0 &&
             message.resultDeliveryState === undefined &&
-            message.producedFiles !== undefined &&
             message.events?.some(
               (event) => event.kind === 'status' && event.code === 'ARTIFACT_NOT_FOUND',
             ) !== true,
@@ -762,16 +809,11 @@ describe('ProjectView API empty response handling', () => {
   });
 
   it('records no_result when a Design run attempted file writes that never landed', async () => {
-    mockedStreamViaDaemon.mockImplementation(async (options: DaemonStreamOptions) => {
-      const { handlers } = options;
-      handlers.onAgentEvent({
-        kind: 'tool_use',
-        id: 'write-1',
-        name: 'Write',
-        input: { file_path: 'index.html', content: '<!doctype html>' },
-      });
-      handlers.onDelta('hello');
-      handlers.onDone('hello');
+    mockDesignReplyWithoutFiles({
+      kind: 'tool_use',
+      id: 'write-1',
+      name: 'Write',
+      input: { file_path: 'index.html', content: '<!doctype html>' },
     });
     renderProjectView();
 
@@ -783,7 +825,12 @@ describe('ProjectView API empty response handling', () => {
         hasSavedAssistantMessage(
           (message) =>
             message.runStatus === 'succeeded' &&
+            message.runId === 'design-turn' &&
+            message.lastRunEventId === '2' &&
+            message.content === 'hello' &&
+            message.producedFiles?.length === 0 &&
             message.resultDeliveryState === 'no_result' &&
+            message.events?.some((event) => event.kind === 'tool_use' && event.id === 'write-1') === true &&
             message.events?.some(
               (event) =>
                 event.kind === 'status' &&
@@ -1169,7 +1216,7 @@ describe('ProjectView API empty response handling', () => {
     expect(screen.queryByText(/Refused to save artifact/i)).toBeNull();
   });
 
-  it('passes audio media execution policy and catalog media defaults to BYOK OpenCode runs', async () => {
+  it('passes the audio policy without injecting provider media defaults into BYOK OpenCode runs', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/media/providers/elevenlabs/voices?limit=100') {
@@ -1222,10 +1269,8 @@ describe('ProjectView API empty response handling', () => {
         baseUrl: 'https://api.deepseek.com',
         model: 'deepseek-chat',
       }),
-      byokMediaDefaults: {
-        imageModel: 'gpt-image-2',
-        speechModel: 'gpt-4o-mini-tts',
-      },
+      // The Nimi media slots are not defaults for the OpenAI chat protocol.
+      byokMediaDefaults: {},
       mediaExecution: {
         mode: 'enabled',
         allowedSurfaces: ['audio'],

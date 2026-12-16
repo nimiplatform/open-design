@@ -25,6 +25,7 @@ import {
   aihubmixCatalogUrl,
   parseAIHubMixCatalog,
 } from '../../src/integrations/aihubmix.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 // 1×1 transparent PNG.
 const FAKE_PNG = Buffer.from(
@@ -112,31 +113,28 @@ describe('aihubmix shared helpers', () => {
   });
 });
 
-describe('aihubmix media generation', () => {
+describe('AIHubMix media adapters', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-aihubmix-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    process.env.OD_AIHUBMIX_API_KEY = 'sk-aihubmix-test-1234';
+    vi.stubEnv('OD_AIHUBMIX_API_KEY', 'sk-aihubmix-test-1234');
+    return setupMediaAdapter(projectRoot, [
+      {
+        surface: 'image',
+        provider: 'aihubmix',
+        ids: ['aihubmix-gpt-image-1', 'aihubmix-qwen-image-2.0-pro', 'aihubmix-gemini-2.5-flash-image'],
+      },
+      { surface: 'audio', audioKind: 'speech', provider: 'aihubmix', ids: ['aihubmix-tts-1'] },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    delete process.env.OD_AIHUBMIX_API_KEY;
-    if (originalMediaConfigDir == null) delete process.env.OD_MEDIA_CONFIG_DIR;
-    else process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    if (originalDataDir == null) delete process.env.OD_DATA_DIR;
-    else process.env.OD_DATA_DIR = originalDataDir;
     await rm(root, { recursive: true, force: true });
   });
 
@@ -177,10 +175,7 @@ describe('aihubmix media generation', () => {
     expect(bytes.length).toBeGreaterThan(0);
   });
 
-  it('renders a dynamic catalogue image id not in the static registry', async () => {
-    // aihubmix-qwen-image-2.0-pro is NOT in IMAGE_MODELS — it comes from the
-    // live catalogue. generateMedia must synthesize a def and strip the prefix
-    // to the wire name rather than throwing "unknown model".
+  it('strips the provider prefix from a dynamic image model on the wire', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResp({ data: [{ b64_json: FAKE_PNG.toString('base64') }] }),
     );

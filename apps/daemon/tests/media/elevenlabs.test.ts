@@ -4,42 +4,29 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const TEST_ELEVENLABS_BASE_URL = 'https://elevenlabs-gateway.example.test';
 
-describe('elevenlabs media generation', () => {
+describe('ElevenLabs speech and sound effects adapters', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-elevenlabs-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    delete process.env.OD_ELEVENLABS_API_KEY;
-    delete process.env.ELEVENLABS_API_KEY;
+    vi.stubEnv('OD_ELEVENLABS_API_KEY', undefined);
+    vi.stubEnv('ELEVENLABS_API_KEY', undefined);
+    return setupMediaAdapter(projectRoot, [
+      { surface: 'audio', audioKind: 'speech', provider: 'elevenlabs', ids: ['elevenlabs-v3'] },
+      { surface: 'audio', audioKind: 'sfx', provider: 'elevenlabs', ids: ['elevenlabs-sfx'] },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    delete process.env.OD_ELEVENLABS_API_KEY;
-    delete process.env.ELEVENLABS_API_KEY;
     await rm(root, { recursive: true, force: true });
   });
 

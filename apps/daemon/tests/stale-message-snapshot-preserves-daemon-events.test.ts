@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -1081,7 +1082,7 @@ describe('stale web message snapshot does not wipe daemon-owned run events', () 
 // one text block (persisted as a text event + content), then completes cleanly.
 async function writeCleanClaude(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -1092,10 +1093,7 @@ W({ type: 'system', subtype: 'init', model: 'stale-put-test-model' });
 W({ type: 'assistant', message: { id: 'm-stale-put', content: [{ type: 'text', text: 'Hello from the model.' }], stop_reason: 'end_turn' } });
 setTimeout(() => process.exit(0), 20);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 function snapshotEnv(): Record<string, string | undefined> {

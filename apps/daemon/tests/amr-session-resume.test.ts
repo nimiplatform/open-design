@@ -1,9 +1,9 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { startServer } from '../src/server.js';
@@ -46,8 +46,7 @@ type RunStatus = {
 };
 type RunEvent = { event: string; data: unknown };
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_VELA = path.join(HERE, 'fixtures', 'fake-vela.mjs');
+const FAKE_VELA = new URL('./fixtures/fake-vela.mjs', import.meta.url).href;
 
 describe('AMR (vela) ACP session resume — full server cycle', () => {
   const originalEnv = snapshotEnv();
@@ -73,11 +72,11 @@ describe('AMR (vela) ACP session resume — full server cycle', () => {
   it.each(['success', 'pending', 'legacy', 'missing', 'mismatch', 'limit'])(
     'safely converges compaction continuation: %s', async (scenario) => {
       binDir = await mkdtemp(path.join(os.tmpdir(), 'od-amr-continuation-'));
-      const bin = path.join(binDir, 'vela');
-      const fixture = path.join(HERE, 'fixtures', 'fake-vela-continuation.ts');
-      const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-      await writeFile(bin, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(scenario)} ${quote(binDir)} "$@"\n`);
-      await chmod(bin, 0o755);
+      const fixture = new URL('./fixtures/fake-vela-continuation.ts', import.meta.url).href;
+      const bin = await writeNodeAgent(path.join(binDir, 'vela'), `#!${process.execPath}
+process.argv.splice(2, 0, ...${JSON.stringify([scenario, binDir])});
+import(${JSON.stringify(fixture)});
+`);
       clearTelemetryEnv();
       started = await startServer({ port: 0, returnServer: true }) as StartedServer;
       await putConfig(started.url, { agentId: 'amr', agentCliEnv: { amr: { VELA_BIN: bin } } });
@@ -465,7 +464,7 @@ describe('AMR (vela) ACP session resume — full server cycle', () => {
 // so VELA_BIN resolves to a real executable regardless of the fixture's mode.
 // The daemon's `agentCliEnv` is allowlisted (only VELA_BIN survives for AMR), so
 // behavior knobs are baked into the wrapper's OWN env here instead of passed
-// through config — the wrapper exports them before exec'ing fake-vela.
+// through config. The wrapper sets them before it loads the fixture.
 async function writeVelaWrapper(
   dir: string,
   name: string,
@@ -480,32 +479,20 @@ async function writeVelaWrapper(
     modelListJson?: string;
   },
 ): Promise<string> {
-  const bin = path.join(dir, name);
-  const lines = [
-    '#!/bin/sh',
-    `export FAKE_VELA_INVOCATION_LOG=${JSON.stringify(opts.logPath)}`,
-  ];
-  if (opts.requireSetModel !== true) {
-    // Isolate most resume-cycle tests from the set_model gate; individual
-    // default-model regressions opt back into the production-shaped strict gate.
-    lines.push('export FAKE_VELA_REQUIRE_SET_MODEL=0');
-  }
-  if (opts.resumeFailed) lines.push('export FAKE_VELA_RESUME_FAILED=1');
-  if (opts.omitHandle) lines.push('export FAKE_VELA_OMIT_OPENCODE_SESSION_ID=1');
-  if (opts.promptErrorOnLoad) {
-    lines.push(`export FAKE_VELA_PROMPT_ERROR_ON_LOAD=${JSON.stringify(opts.promptErrorOnLoad)}`);
-  }
-  if (opts.logSetModel) lines.push('export FAKE_VELA_LOG_SET_MODEL=1');
-  if (opts.modelPresetJson) {
-    lines.push(`export FAKE_VELA_MODEL_PRESET_JSON=${JSON.stringify(opts.modelPresetJson)}`);
-  }
-  if (opts.modelListJson) {
-    lines.push(`export FAKE_VELA_MODEL_LIST_JSON=${JSON.stringify(opts.modelListJson)}`);
-  }
-  lines.push(`exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"`, '');
-  await writeFile(bin, lines.join('\n'), 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  const env = {
+    FAKE_VELA_INVOCATION_LOG: opts.logPath,
+    FAKE_VELA_REQUIRE_SET_MODEL: opts.requireSetModel ? undefined : '0',
+    FAKE_VELA_RESUME_FAILED: opts.resumeFailed ? '1' : undefined,
+    FAKE_VELA_OMIT_OPENCODE_SESSION_ID: opts.omitHandle ? '1' : undefined,
+    FAKE_VELA_PROMPT_ERROR_ON_LOAD: opts.promptErrorOnLoad,
+    FAKE_VELA_LOG_SET_MODEL: opts.logSetModel ? '1' : undefined,
+    FAKE_VELA_MODEL_PRESET_JSON: opts.modelPresetJson,
+    FAKE_VELA_MODEL_LIST_JSON: opts.modelListJson,
+  };
+  return writeNodeAgent(path.join(dir, name), `#!${process.execPath}
+Object.assign(process.env, ${JSON.stringify(env)});
+import(${JSON.stringify(FAKE_VELA)});
+`);
 }
 
 async function readInvocations(logPath: string): Promise<string[]> {

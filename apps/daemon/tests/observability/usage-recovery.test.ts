@@ -2,7 +2,8 @@
  * assistant persistence, SSE cursor reconnect and a fresh daemon instance.
  * The only replacement is the Codex process's recorded upstream output.
  */
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeNodeAgent } from '../helpers/node-agent.js';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -57,7 +58,7 @@ async function recordedCodex(root: string, variant: string) {
   await writeFile(calls, '');
   // Recorded tool events are emitted as data only: this child never executes
   // commands, writes an artifact, calls a model or accesses a provider account.
-  await writeFile(bin, `#!/usr/bin/env node
+  const executable = await writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const frames = ${JSON.stringify(traceFrames)};
 const variant = ${JSON.stringify(variant)};
@@ -90,9 +91,8 @@ rl.on('line', line => {
     process.stdout.write('', () => process.exit(0));
   } else if (request.id != null) reply({});
 });
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return { bin, calls };
+`);
+  return { bin: executable, calls };
 }
 
 describe('recorded cumulative usage durable recovery', () => {

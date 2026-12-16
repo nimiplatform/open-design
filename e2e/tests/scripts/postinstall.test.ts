@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { runWorkflowPython } from "@/vitest/workflow-python";
 
 const e2eRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const workspaceRoot = dirname(e2eRoot);
@@ -258,19 +259,17 @@ describe("postinstall script contract", () => {
   it("[P2] validates workflow intents and produces a frozen target closure", () => {
     const output = join(tmpdir(), `od-postinstall-plan-${process.pid}.json`);
     try {
-      const validation = spawnSync("python3", [workflowPostinstallPath, "validate"], {
-        cwd: workspaceRoot,
-        encoding: "utf8",
-        env: { ...process.env, OPEN_DESIGN_POSTINSTALL_TARGETS: '["tools/pack"]' },
+      const validation = runWorkflowPython(workspaceRoot, [workflowPostinstallPath, "validate"], {
+        OPEN_DESIGN_POSTINSTALL_TARGETS: '["tools/pack"]',
       });
       expect(validation.status, validation.stderr).toBe(0);
-      const planned = spawnSync("python3", [
+      const planned = runWorkflowPython(workspaceRoot, [
         workflowPostinstallPath,
         "plan",
         "--intent", "shared-javascript",
         "--cache-tools", "true",
         "--output", output,
-      ], { cwd: workspaceRoot, encoding: "utf8" });
+      ]);
       expect(planned.status, planned.stderr).toBe(0);
       const plan = JSON.parse(readFileSync(output, "utf8")) as JsonObject;
       expect(plan.intent).toBe("shared-javascript");
@@ -280,7 +279,7 @@ describe("postinstall script contract", () => {
       expect(typeof plan.digest).toBe("string");
 
       const semanticDigest = plan.digest;
-      const alternateExecution = spawnSync("python3", [
+      const alternateExecution = runWorkflowPython(workspaceRoot, [
         workflowPostinstallPath,
         "plan",
         "--intent", "shared-javascript",
@@ -288,9 +287,7 @@ describe("postinstall script contract", () => {
         "--concurrency", "7",
         "--output", output,
       ], {
-        cwd: workspaceRoot,
-        encoding: "utf8",
-        env: { ...process.env, GITHUB_WORKFLOW: "alternate", GITHUB_JOB: "alternate" },
+        GITHUB_WORKFLOW: "alternate", GITHUB_JOB: "alternate",
       });
       expect(alternateExecution.status, alternateExecution.stderr).toBe(0);
       const alternatePlan = JSON.parse(readFileSync(output, "utf8")) as JsonObject;
@@ -305,12 +302,12 @@ describe("postinstall script contract", () => {
         "release-validation": "release-validation",
       };
       for (const [intent, installProfile] of Object.entries(exactInstallProfiles)) {
-        const result = spawnSync("python3", [
+        const result = runWorkflowPython(workspaceRoot, [
           workflowPostinstallPath,
           "plan",
           "--intent", intent,
           "--output", output,
-        ], { cwd: workspaceRoot, encoding: "utf8" });
+        ]);
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(readFileSync(output, "utf8")).installProfile).toBe(installProfile);
       }
@@ -325,12 +322,12 @@ describe("postinstall script contract", () => {
         "ci-web": "all",
       };
       for (const [intent, requestedTargets] of Object.entries(exactWorkflowTargets)) {
-        const result = spawnSync("python3", [
+        const result = runWorkflowPython(workspaceRoot, [
           workflowPostinstallPath,
           "plan",
           "--intent", intent,
           "--output", output,
-        ], { cwd: workspaceRoot, encoding: "utf8" });
+        ]);
         expect(result.status, result.stderr).toBe(0);
         const plannedTargets = JSON.parse(readFileSync(output, "utf8")).requestedTargets;
         if (requestedTargets === "all") expect(plannedTargets).toEqual(postinstallBuildTargetList());
@@ -370,14 +367,14 @@ describe("postinstall script contract", () => {
         status: "success",
       });
       const resultPath = join(sandbox, "postinstall-result.json");
-      const consumed = spawnSync("python3", [
+      const consumed = runWorkflowPython(workspaceRoot, [
         workflowPostinstallPath,
         "consume",
         "--plan", planPath,
         "--receipts", receiptPath,
         "--tools-cache-hit", "false",
         "--output", resultPath,
-      ], { cwd: workspaceRoot, encoding: "utf8" });
+      ]);
       expect(consumed.status, consumed.stderr).toBe(0);
       expect(JSON.parse(readFileSync(resultPath, "utf8"))).toMatchObject({
         executedTargets: ["packages/release", "tools/pack"],
@@ -387,14 +384,14 @@ describe("postinstall script contract", () => {
       });
 
       writeFileSync(receiptPath, `${JSON.stringify({ ...receipts[0], planDigest: "tampered" })}\n`);
-      const rejected = spawnSync("python3", [
+      const rejected = runWorkflowPython(workspaceRoot, [
         workflowPostinstallPath,
         "consume",
         "--plan", planPath,
         "--receipts", receiptPath,
         "--tools-cache-hit", "false",
         "--output", resultPath,
-      ], { cwd: workspaceRoot, encoding: "utf8" });
+      ]);
       expect(rejected.status).toBe(2);
       expect(rejected.stderr).toContain("receipt does not belong to the frozen plan");
     } finally {
@@ -432,8 +429,11 @@ describe("postinstall script contract", () => {
       expect(spawnSync("git", ["init", "--quiet"], { cwd: sandbox }).status).toBe(0);
       expect(spawnSync("git", ["add", "."], { cwd: sandbox }).status).toBe(0);
       const describe = () => {
-        const result = spawnSync("python3", ["-c", "import json,runpy; from pathlib import Path; print(json.dumps(runpy.run_path('.github/scripts/workspace.py')['describe'](Path.cwd())))"], {
-          cwd: sandbox, encoding: "utf8", env: { ...process.env, OPEN_DESIGN_POSTINSTALL_TARGETS: '["tools/pack"]' },
+        const result = runWorkflowPython(sandbox, [
+          "-c",
+          "import json,runpy; from pathlib import Path; print(json.dumps(runpy.run_path('.github/scripts/workspace.py')['describe'](Path.cwd())))",
+        ], {
+          OPEN_DESIGN_POSTINSTALL_TARGETS: '["tools/pack"]',
         });
         expect(result.status, result.stderr).toBe(0);
         return JSON.parse(result.stdout) as { key: string; paths: string[]; "dependencies-key": string };

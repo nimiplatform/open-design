@@ -108,15 +108,13 @@ const BADGE = { scope: SCOPE, placementKey: 'opend.home.account-badge', locale: 
 const HELD_V1 = { heldContentId: 'version-1', heldContentLocale: 'en-US' } as const;
 
 let dataDir: string;
+let cache: ReturnType<typeof createTouchpointContentCache>;
 beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), 'od-touchpoint-cache-'));
+  cache = createTouchpointContentCache(dataDir);
 });
 afterEach(() => {
-  try {
-    fs.chmodSync(path.join(dataDir, 'touchpoint-content-cache'), 0o700);
-  } catch {
-    /* the directory may not exist, or may already be writable */
-  }
+  cache.close();
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -133,7 +131,6 @@ const blobFile = (value: string) => path.join(blobsDir(), value.slice('sha256:'.
 
 describe('touchpoint content cache', () => {
   it('rebuilds a trimmed response into the full one, field for field', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     expect(cache.held(MODAL)).toBeNull();
     cache.remember(MODAL, full);
@@ -147,7 +144,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('stores one copy of a resource two placements share', () => {
-    const cache = createTouchpointContentCache(dataDir);
     cache.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
     cache.remember(BADGE, fullResponse(BADGE.placementKey, 'badge.js', BADGE_ENTRY));
     // Two distinct entries plus the one `shared.js` both of them import.
@@ -161,7 +157,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('refuses to rebuild against a version it was not asked to hold', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const first = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, first);
     const held = cache.held(MODAL);
@@ -178,7 +173,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('still rebuilds when the server answered in a fallback locale', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const requested = { scope: SCOPE, placementKey: MODAL.placementKey, locale: 'zh-CN' } as const;
     // Vela resolves a placement locale through [requested, base language,
     // en-US], so a zh-CN request is legitimately answered with en-US content.
@@ -193,7 +187,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('refuses to rebuild from a blob whose bytes no longer match its digest', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, full);
     const [corrupted] = fs.readdirSync(blobsDir());
@@ -202,7 +195,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('refuses a blob whose stored bytes are not exactly the bytes its digest names', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, full);
     // Node's base64 decoder silently drops every character outside the
@@ -214,7 +206,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('hands back only bytes a browser can decode', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, full);
     fs.appendFileSync(blobFile(digest(SHARED)), 'GARBAGEXX');
@@ -229,7 +220,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('repairs a damaged blob the next time it holds the real bytes', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, full);
     fs.writeFileSync(blobFile(digest(SHARED)), base64('tampered'));
@@ -243,14 +233,12 @@ describe('touchpoint content cache', () => {
   });
 
   it('does not offer content it can no longer read', () => {
-    const cache = createTouchpointContentCache(dataDir);
     cache.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
     rmSync(blobsDir(), { recursive: true, force: true });
     expect(cache.held(MODAL)).toBeNull();
   });
 
   it('ignores an unreadable assembly record', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     cache.remember(MODAL, full);
     const assemblies = assembliesDir();
@@ -261,7 +249,6 @@ describe('touchpoint content cache', () => {
   });
 
   it('stores nothing from a response whose digest does not describe its own bytes', () => {
-    const cache = createTouchpointContentCache(dataDir);
     const full = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY);
     full.content.resources[1] = {
       path: 'shared.js',
@@ -274,9 +261,8 @@ describe('touchpoint content cache', () => {
 
   it('survives a data directory it cannot write to', () => {
     const root = path.join(dataDir, 'touchpoint-content-cache');
-    fs.mkdirSync(root, { recursive: true });
-    fs.chmodSync(root, 0o500);
-    const cache = createTouchpointContentCache(dataDir);
+    // A file at the cache root prevents creating a scope even where chmod is ineffective.
+    fs.writeFileSync(root, 'blocked');
     expect(() =>
       cache.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY)),
     ).not.toThrow();
@@ -285,19 +271,18 @@ describe('touchpoint content cache', () => {
 
   it('keeps two data roots from seeing each other', () => {
     const other = mkdtempSync(path.join(tmpdir(), 'od-touchpoint-cache-b-'));
+    const otherCache = createTouchpointContentCache(other);
     try {
-      const a = createTouchpointContentCache(dataDir);
-      const b = createTouchpointContentCache(other);
-      a.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
-      expect(a.held(MODAL)).not.toBeNull();
-      expect(b.held(MODAL)).toBeNull();
+      cache.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
+      expect(cache.held(MODAL)).not.toBeNull();
+      expect(otherCache.held(MODAL)).toBeNull();
     } finally {
+      otherCache.close();
       rmSync(other, { recursive: true, force: true });
     }
   });
 
   it('derives its whole layout from the data root it is given', () => {
-    const cache = createTouchpointContentCache(dataDir);
     cache.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
     const root = path.join(dataDir, 'touchpoint-content-cache');
     expect(fs.existsSync(root)).toBe(true);

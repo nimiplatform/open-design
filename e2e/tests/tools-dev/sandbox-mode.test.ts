@@ -1,8 +1,9 @@
 // @vitest-environment node
 
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
+import { join, sep } from 'node:path';
 
 import { describe, expect, test } from 'vitest';
 
@@ -150,7 +151,7 @@ describe('tools-dev sandbox mode smoke', () => {
         ) as CapturedOpenCodeRun;
         const roots = daemonStatus.sandbox?.roots ?? {};
         expect(capture.argv).toEqual(expect.arrayContaining(['run', '--format', 'json']));
-        expect(capture.cwd.startsWith(`${suite.dataDir}/projects/`)).toBe(true);
+        expect(capture.cwd).toBe(join(suite.dataDir, 'projects', project.project.id));
         expect(capture.hasToolToken).toBe(true);
         expect(capture.promptLength).toBeGreaterThan(0);
         expect(capture.env.OD_SANDBOX_MODE).toBe('1');
@@ -200,8 +201,7 @@ async function writeFakeOpenCodeBin(root: string): Promise<string> {
   await mkdir(root, { recursive: true });
   const bin = join(root, 'opencode-sandbox-smoke.cjs');
   await writeFile(bin, renderFakeOpenCodeScript(), 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  return makeNodeFixtureExecutable(bin);
 }
 
 function renderFakeOpenCodeScript(): string {
@@ -284,7 +284,7 @@ function expectPathUnder(
   const actualPath = actual as string;
   const rootPath = root as string;
   expect(
-    actualPath === rootPath || actualPath.startsWith(`${rootPath}/`),
+    actualPath === rootPath || actualPath.startsWith(`${rootPath}${sep}`),
     `${label}=${actualPath} should be under ${rootPath}`,
   ).toBe(true);
 }

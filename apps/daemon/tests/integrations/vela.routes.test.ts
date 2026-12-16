@@ -6,13 +6,13 @@
 // AmrLoginPill provider helpers, the spawn lifecycle, and the
 // ~/.amr/config.json projection all stay in lockstep.
 //
-// HOME is redirected to a tmpdir per test so the suite never touches the
+// The home directory is redirected per test so the suite never touches the
 // developer's real `~/.amr/config.json`. VELA_BIN points at the
 // `tests/fixtures/fake-vela.mjs` stub, which handles the `login` argv by
 // writing the config file with the active VELA_PROFILE and exiting 0 —
 // mirroring real vela's on-disk side-effect without the device-auth loop.
 
-import { mkdtempSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import https from 'node:https';
@@ -21,7 +21,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { PassThrough } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,18 +39,16 @@ import {
 } from '../../src/integrations/vela.js';
 import { registerVelaRoutes } from '../../src/routes/vela.js';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/vela-workspace-context.js';
+import { writeNodeAgent, writeVelaCliShim } from '../helpers/node-agent.js';
 
 interface StartedServer {
   url: string;
   server: http.Server;
 }
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_VELA = path.resolve(HERE, '..', 'fixtures', 'fake-vela.mjs');
-
+let fakeVela: string;
 let baseUrl: string;
 let server: http.Server;
-let originalHome: string | undefined;
 let tmpHome: string;
 
 async function getJson<T = unknown>(url: string): Promise<{ status: number; body: T }> {
@@ -209,18 +206,8 @@ beforeAll(async () => {
   // so we have to persist the fake binary path through the app-config file
   // before any test calls /login. Without this the route would fall through
   // to `resolveOnPath('vela')` and spawn the developer's real vela.
-  const dataDir = process.env.OD_DATA_DIR as string;
-  const config = await readAppConfig(dataDir);
-  await writeAppConfig(dataDir, {
-    ...config,
-    agentCliEnv: {
-      ...(config.agentCliEnv ?? {}),
-      amr: {
-        ...((config.agentCliEnv?.amr as Record<string, string>) ?? {}),
-        VELA_BIN: FAKE_VELA,
-      },
-    },
-  });
+  fakeVela = await writeVelaCliShim(process.env.OD_DATA_DIR as string);
+  await setSettingsAmrEnv({ VELA_BIN: fakeVela });
   const started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
   baseUrl = started.url;
   server = started.server;
@@ -229,11 +216,12 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
   tmpHome = mkdtempSync(path.join(tmpdir(), 'od-vela-routes-'));
-  process.env.HOME = tmpHome;
-  process.env.OPEN_DESIGN_AMR_PROFILE = 'local';
-  process.env.VELA_PROFILE = 'prod';
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('AMR_HOME', undefined);
+  vi.stubEnv('OPEN_DESIGN_AMR_PROFILE', 'local');
+  vi.stubEnv('VELA_PROFILE', 'prod');
 });
 
 afterEach(async () => {
@@ -249,10 +237,7 @@ afterEach(async () => {
       await waitForVelaLoginIdle();
     }
   } finally {
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
-    delete process.env.OPEN_DESIGN_AMR_PROFILE;
-    delete process.env.VELA_PROFILE;
+    vi.unstubAllEnvs();
     delete process.env.FAKE_VELA_LOGIN_DELAY_MS;
     delete process.env.FAKE_VELA_LOGIN_FAIL;
     delete process.env.FAKE_VELA_LOGIN_FAIL_WITHOUT_API_URL;
@@ -749,7 +734,7 @@ describe('GET /api/integrations/vela/status', () => {
     // configPath must point inside the temp HOME so the suite never leaks
     // into the developer's real config file.
     expect(body.configPath.startsWith(tmpHome)).toBe(true);
-    expect(body.configPath).toContain('/.amr/');
+    expect(body.configPath).toBe(configPath());
   });
 
   it('ignores legacy ~/.vela/config.json when reporting AMR status', async () => {
@@ -776,7 +761,7 @@ describe('GET /api/integrations/vela/status', () => {
     expect(status).toBe(200);
     expect(body.loggedIn).toBe(false);
     expect(body.user).toBeNull();
-    expect(body.configPath).toContain('/.amr/');
+    expect(body.configPath).toBe(configPath());
   });
 
   it('reports Settings-configured AMR env credentials as logged in', async () => {
@@ -788,7 +773,7 @@ describe('GET /api/integrations/vela/status', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           VELA_RUNTIME_KEY: 'rt-env-secret',
           VELA_LINK_URL: 'https://openrouter.example/v1',
         },
@@ -838,7 +823,7 @@ describe('GET /api/integrations/vela/status', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           OPEN_DESIGN_AMR_PROFILE: 'local',
         },
       },
@@ -868,7 +853,7 @@ describe('GET /api/integrations/vela/status', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           OPEN_DESIGN_AMR_PROFILE: 'local',
           VELA_RUNTIME_KEY: 'rt-settings-risk-smoke',
           VELA_LINK_URL: 'http://localhost:18081',
@@ -1816,7 +1801,7 @@ describe('POST /api/integrations/vela/login', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           VELA_API_URL: 'https://custom-amr.example',
         },
       },
@@ -1894,7 +1879,7 @@ describe('POST /api/integrations/vela/login', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           OPEN_DESIGN_AMR_PROFILE: 'local',
         },
       },
@@ -1933,7 +1918,7 @@ describe('POST /api/integrations/vela/login', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           OPEN_DESIGN_AMR_PROFILE: 'local',
         },
       },
@@ -2021,7 +2006,7 @@ describe('POST /api/integrations/vela/login', () => {
       appConfig: {
         readAppConfig: async () => {
           if (rejectConfigRead) throw new Error('synthetic config read failure');
-          return { agentCliEnv: { amr: { VELA_BIN: FAKE_VELA } } };
+          return { agentCliEnv: { amr: { VELA_BIN: fakeVela } } };
         },
       },
       http: {},
@@ -2073,7 +2058,10 @@ describe('POST /api/integrations/vela/login', () => {
     await postJson(`${baseUrl}/api/integrations/vela/login/cancel`);
   });
 
-  it('surfaces and cancels a delayed login subprocess', async () => {
+  it.each(process.platform === 'win32' ? ['normal', 'taskkill unavailable'] : ['normal'])(
+    'surfaces and cancels a delayed login subprocess (%s)', async (mode) => {
+    const pidFile = path.join(tmpHome, 'login.pid');
+    vi.stubEnv('FAKE_VELA_LOGIN_PID_FILE', pidFile);
     process.env.FAKE_VELA_LOGIN_DELAY_MS = '30000';
 
     const login = await postJson(`${baseUrl}/api/integrations/vela/login`);
@@ -2084,13 +2072,29 @@ describe('POST /api/integrations/vela/login', () => {
     );
     expect(during.body.loggedIn).toBe(false);
     expect(during.body.loginInFlight).toBe(true);
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true));
+    const cliPid = Number(readFileSync(pidFile, 'utf8'));
+    expect(cliPid).toBeGreaterThan(0);
+    expect(process.kill(cliPid, 0)).toBe(true);
 
-    const cancel = await postJson<{ canceled: boolean; pids: number[] }>(
-      `${baseUrl}/api/integrations/vela/login/cancel`,
-    );
-    expect(cancel.status).toBe(200);
-    expect(cancel.body.canceled).toBe(true);
-    expect(cancel.body.pids.length).toBeGreaterThan(0);
+    // Simulate a missing taskkill binary without changing SystemRoot, which
+    // PowerShell also needs for process enumeration.
+    const join = path.join;
+    const redirect = mode === 'taskkill unavailable'
+      ? vi.spyOn(path, 'join').mockImplementation((...parts) =>
+        parts.at(-1) === 'taskkill.exe' ? join(tmpHome, 'missing-taskkill.exe') : join(...parts))
+      : undefined;
+    try {
+      const cancel = await postJson<{ canceled: boolean; pids: number[] }>(
+        `${baseUrl}/api/integrations/vela/login/cancel`,
+      );
+      expect(cancel.status).toBe(200);
+      expect(cancel.body.canceled).toBe(true);
+      expect(cancel.body.pids.length).toBeGreaterThan(0);
+      if (redirect) expect(redirect).toHaveBeenCalledWith(process.env.SystemRoot, 'System32', 'taskkill.exe');
+    } finally {
+      redirect?.mockRestore();
+    }
 
     for (let i = 0; i < 50; i += 1) {
       const next = await getJson<{ loginInFlight: boolean }>(
@@ -2105,6 +2109,9 @@ describe('POST /api/integrations/vela/login', () => {
     );
     expect(after.body.loggedIn).toBe(false);
     expect(after.body.loginInFlight).toBe(false);
+    // Windows may put a .cmd launcher between the daemon and the login CLI.
+    // The CLI itself must be gone before it can write any delayed credentials.
+    await vi.waitFor(() => expect(() => process.kill(cliPid, 0)).toThrow(), { timeout: 3_000 });
     expect(existsSync(configPath())).toBe(false);
   });
 });
@@ -3434,7 +3441,7 @@ describe('POST /api/integrations/vela/logout', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           VELA_OPENCODE_BIN: '/tmp/opencode',
           VELA_RUNTIME_KEY: 'rt-env-secret',
           VELA_LINK_URL: 'https://openrouter.example/v1',
@@ -3460,7 +3467,7 @@ describe('POST /api/integrations/vela/logout', () => {
       expect(after.body.loggedIn).toBe(false);
 
       const next = await readAppConfig(dataDir);
-      expect(next.agentCliEnv?.amr?.VELA_BIN).toBe(FAKE_VELA);
+      expect(next.agentCliEnv?.amr?.VELA_BIN).toBe(fakeVela);
       expect(next.agentCliEnv?.amr?.VELA_OPENCODE_BIN).toBe('/tmp/opencode');
       expect(next.agentCliEnv?.amr?.VELA_RUNTIME_KEY).toBeUndefined();
       expect(next.agentCliEnv?.amr?.VELA_LINK_URL).toBeUndefined();
@@ -3481,7 +3488,7 @@ describe('POST /api/integrations/vela/logout', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           VELA_OPENCODE_BIN: '/tmp/opencode',
           OPEN_DESIGN_AMR_PROFILE: 'local',
           VELA_RUNTIME_KEY: 'rt-env-secret',
@@ -3539,7 +3546,7 @@ describe('POST /api/integrations/vela/logout', () => {
         ...(previous.agentCliEnv ?? {}),
         amr: {
           ...((previous.agentCliEnv?.amr as Record<string, string>) ?? {}),
-          VELA_BIN: FAKE_VELA,
+          VELA_BIN: fakeVela,
           OPEN_DESIGN_AMR_PROFILE: 'local',
         },
       },
@@ -3723,10 +3730,9 @@ describe('GET /api/amr/models explicit workspace authority', () => {
     // rollout would require its separate persisted task mapping first.
     process.env.OD_NEXT_STRATEGY_ROLLOUT = 'off';
     seedLogin('local', { controlKey: 'actor-a-control', runtimeKey: 'actor-a-runtime', user: { id: 'actor-a', email: 'a@example.test' } });
-    const binary = path.join(tmpHome, 'changing-actor-vela.mjs');
     const changed = path.join(tmpHome, 'changed');
     const launched = path.join(tmpHome, 'agent-launched');
-    writeFileSync(binary, `#!/usr/bin/env node
+    const binary = await writeNodeAgent(path.join(tmpHome, 'changing-actor-vela.mjs'), `#!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'model') {
@@ -3742,7 +3748,6 @@ if (args[0] === 'model') {
   await import(${JSON.stringify(new URL('../fixtures/fake-vela.mjs', import.meta.url).href)});
 }
 `);
-    chmodSync(binary, 0o755);
     await setSettingsAmrEnv({ VELA_BIN: binary });
     try {
       const project = await postJson(`${baseUrl}/api/projects`, { id: `model-actor-${Date.now()}`, name: 'Catalog actor boundary' });
@@ -3770,9 +3775,8 @@ if (args[0] === 'model') {
 
 
   it('keeps verified A to B to A entitlements separate from the ambient CLI workspace', async () => {
-    const binary = path.join(tmpHome, 'scoped-model-vela.mjs');
     const reads = path.join(tmpHome, 'model-reads.jsonl');
-    writeFileSync(binary, `#!/usr/bin/env node
+    const binary = await writeNodeAgent(path.join(tmpHome, 'scoped-model-vela.mjs'), `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
 if (process.argv[2] !== 'model') { console.log('1.0.0'); process.exit(0); }
 const source = process.argv[3] === 'preset' ? 'preset' : 'remote';
@@ -3782,7 +3786,6 @@ console.log(JSON.stringify({ source, data: [
   { id: 'public_model_deepseek_v4_pro', enabled: source === 'remote' && process.env.VELA_WORKSPACE_ID === 'go-b' },
 ] }));
 `);
-    chmodSync(binary, 0o755);
     const config = await readAppConfig(process.env.OD_DATA_DIR as string);
     const app = express();
     const lifecycle = registerVelaRoutes(app, {

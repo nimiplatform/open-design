@@ -77,14 +77,14 @@ describe('runBuildTest — package.json inference', () => {
       path.join(tmp, 'package.json'),
       JSON.stringify({
         name: 'fixture',
-        scripts: { typecheck: 'true', test: 'true' },
+        scripts: { typecheck: 'node -e "process.exit(0)"', test: 'node -e "process.exit(0)"' },
       }),
     );
     const report = await runBuildTest({ cwd: tmp });
     expect(report.build.command).toMatch(/^npm run typecheck$/);
     expect(report.tests.command).toMatch(/^npm run test$/);
-    expect(report.build.status).toBe('passing');
-    expect(report.tests.status).toBe('passing');
+    expect(report.build.status, report.build.log).toBe('passing');
+    expect(report.tests.status, report.tests.log).toBe('passing');
   });
 
   it('prefers pnpm when pnpm-lock.yaml exists', async () => {

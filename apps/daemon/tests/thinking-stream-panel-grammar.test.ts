@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -92,7 +93,7 @@ describe('思考流也要过剧场语法剥离', () => {
     process.env.OD_CODEX_TRANSPORT = 'exec-json';
     binDir = await mkdtemp(join(tmpdir(), 'od-thinking-grammar-'));
     const bin = join(binDir, 'codex');
-    await writeFile(
+    await writeNodeAgent(
       bin,
       `#!/usr/bin/env node
 process.stdin.resume();
@@ -106,9 +107,7 @@ line({ type: 'item.completed', item: { id: 'm-1', type: 'agent_message', text: $
 line({ type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 2 } });
 setTimeout(() => process.exit(0), 10);
 `,
-      'utf8',
     );
-    await chmod(bin, 0o755);
     process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`;
 
     const { startServer } = await import('../src/server.js');

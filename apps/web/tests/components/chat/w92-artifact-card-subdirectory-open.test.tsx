@@ -47,6 +47,7 @@ import { AssistantMessage } from '../../../src/components/AssistantMessage';
 import { CollabProvider } from '../../../src/collab/collab-context';
 import type { ChatMessage, ProjectFile } from '../../../src/types';
 import { workspaceContextFixture } from '../../helpers/workspace-context';
+import { previewResponse } from '../../helpers/project-preview';
 
 const PROJECT_ID = '78ff635a-9bbf-4555-8dc7-ec0290028b53';
 const RESOLVED_DIR = `/Users/elian/.od-chatpanel-preview/projects/${PROJECT_ID}`;
@@ -112,7 +113,7 @@ function stubHeadProbe(): { probed: () => string[] } {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : String((input as Request)?.url ?? input);
     if ((init?.method ?? 'GET').toUpperCase() === 'HEAD') seen.push(url);
-    return new Response('', { status: 200 });
+    return previewResponse(input) ?? new Response('', { status: 200 });
   });
   return { probed: () => seen };
 }
@@ -214,20 +215,17 @@ describe('W92 · 产物卡持有的必须是能唯一定位到文件的项目相
     renderTurn();
     await flush();
 
+    const scopedPath = `/api/projects/${PROJECT_ID}/preview/scope-live/examples/source-index.html`;
     await waitFor(() => {
-      expect(
-        probed().some((url) => url.includes('/raw/examples/source-index.html')),
-      ).toBe(true);
+      const paths = probed().map(url => new URL(url, location.href).pathname);
+      expect(paths).toContain(scopedPath);
+      expect(paths).not.toContain(`/api/projects/${PROJECT_ID}/preview/scope-live/source-index.html`);
+      expect(paths.some(path => path.includes('/raw/'))).toBe(false);
+      const frame = screen
+        .getByTestId('artifact-card-examples/source-index.html')
+        .querySelector('iframe');
+      expect(new URL(frame!.src).pathname).toBe(scopedPath);
     });
-    expect(
-      probed().some((url) => /\/raw\/source-index\.html(\?|$)/.test(url)),
-      '卡面还在探裸名,那个地址 daemon 回 404 —— 文档永远画不出来,卡面停在加载态',
-    ).toBe(false);
-
-    const frame = screen
-      .getByTestId('artifact-card-examples/source-index.html')
-      .querySelector('iframe');
-    expect(frame?.getAttribute('src') ?? '').toContain('/raw/examples/source-index.html');
   });
 
   it('同名文件各成一张卡,各自开自己那一份', async () => {

@@ -1,13 +1,14 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   extractWithLLM,
   __resetMemoryTurnDedupeForTests,
 } from '../src/memory-llm.js';
 import { memoryDir, writeMemoryConfig } from '../src/memory.js';
-import { __resetExtractionsForTests } from '../src/memory-extractions.js';
+import { __resetExtractionsForTests, listExtractions } from '../src/memory-extractions.js';
+import { memoryProvider, useMemoryHost } from './helpers/memory-host.js';
 import { createClaudeStreamHandler } from '../src/runtimes/claude-stream.js';
 
 // These specs pin the two halves of the memory-extractor fix:
@@ -23,21 +24,7 @@ const dataDir = path.join(
   process.env.OD_DATA_DIR ?? process.cwd(),
   'memory-llm-dedupe-test',
 );
-const originalFetch = globalThis.fetch;
-
-// An OpenAI chat-completions success returning an empty (valid) extraction.
-function okResponse(): Response {
-  return new Response(
-    JSON.stringify({
-      choices: [{ message: { content: JSON.stringify({ entries: [] }) } }],
-    }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
-  );
-}
-
-function mockOpenAiOk(): void {
-  globalThis.fetch = vi.fn(async () => okResponse()) as typeof fetch;
-}
+const generate = useMemoryHost();
 
 // Reduce a Claude stream-json transcript to the visible reply exactly the way
 // the daemon does: parse the raw stdout frames and keep only `text_delta`
@@ -63,14 +50,7 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
       // Chat auto-extraction defaults OFF product-wide; these specs cover
       // the extraction mechanics themselves, so opt in explicitly.
       chatExtractionEnabled: true,
-      extraction: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini' },
     });
-    mockOpenAiOk();
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
   });
 
   it('re-invoking with an unchanged turn early-returns with no second LLM call', async () => {
@@ -84,24 +64,26 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
     await extractWithLLM(dataDir, turn, opts);
 
     // The second pass over the identical turn is skipped before the provider call.
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT permanently skip a turn whose extraction failed (records only after success)', async () => {
-    // First provider call fails (rate-limited / out of credits); second succeeds.
-    let calls = 0;
-    globalThis.fetch = vi.fn(async () => {
-      calls += 1;
-      return calls === 1 ? new Response('upstream error', { status: 500 }) : okResponse();
-    }) as typeof fetch;
+    generate.mockRejectedValueOnce(new Error('Nimi request denied'));
 
     const turn = { userMessage: 'Remember I ship on Fridays.', assistantMessage: 'Noted.' };
     const opts = { projectRoot: process.cwd(), conversationId: 'conv-2' };
 
-    await extractWithLLM(dataDir, turn, opts); // fails — must not record the signature
-    await extractWithLLM(dataDir, turn, opts); // retried — must reach the provider again
+    await expect(extractWithLLM(dataDir, turn, opts)).resolves.toEqual([]);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(listExtractions()[0]).toMatchObject({
+      phase: 'failed', provider: memoryProvider, error: 'Nimi request denied',
+    });
 
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2);
+    await extractWithLLM(dataDir, turn, opts);
+    expect(listExtractions()[0]).toMatchObject({ phase: 'success', writtenCount: 0 });
+    await extractWithLLM(dataDir, turn, opts); // Successful retry now counts for de-duplication.
+
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it('still extracts a genuinely different reply to the same user message', async () => {
@@ -118,7 +100,7 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
     );
 
     // Distinct replies are distinct turns — both reach the provider.
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it('does not skip an identical turn that occurs in a different conversation', async () => {
@@ -127,7 +109,7 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
     await extractWithLLM(dataDir, turn, { projectRoot: process.cwd(), conversationId: 'conv-B' });
 
     // De-dup is scoped per conversation, so a different conversation is examined.
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it('does NOT de-dup when no conversation id is supplied (BYOK/API-mode HTTP path)', async () => {
@@ -140,7 +122,7 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
     await extractWithLLM(dataDir, turn, { projectRoot: process.cwd() });
     await extractWithLLM(dataDir, turn, { projectRoot: process.cwd() });
 
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it('feeds the rendered reply — not raw stream transport — as "## Assistant reply"', async () => {
@@ -191,9 +173,8 @@ describe('memory-llm chat extraction: duplicate-turn gate + reply serialization'
       { projectRoot: process.cwd(), conversationId: 'conv-serialize' },
     );
 
-    const [, init] = vi.mocked(globalThis.fetch).mock.calls[0]!;
-    const body = JSON.parse(String((init as RequestInit)?.body));
-    const userPayload: string = body.messages[1].content;
+    expect(generate).toHaveBeenCalledTimes(1);
+    const [, userPayload] = generate.mock.calls[0]!;
 
     // The reply the model is asked to mine is the rendered text under the
     // "## Assistant reply" heading — and carries none of the raw JSONL

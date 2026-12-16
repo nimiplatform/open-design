@@ -27,10 +27,10 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeNodeAgent } from '../helpers/node-agent.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const posthogCapture = vi.hoisted(() => vi.fn());
@@ -58,13 +58,13 @@ type RunStatus = {
   id: string;
   status: string;
   errorCode: string | null;
-  /** The child's own exit status — how this spec proves the SIGTERM landed. */
+  /** Exit status of the agent process terminated by the watchdog. */
   exitCode: number | null;
   terminalTrigger: string | null;
   eventsLogPath: string;
 };
 
-const FAKE_VELA = fileURLToPath(new URL('../fixtures/fake-vela.mjs', import.meta.url));
+const FAKE_VELA = new URL('../fixtures/fake-vela.mjs', import.meta.url).href;
 
 // The ACP stage watchdog is the only clock allowed to end this run: the outer
 // chat inactivity watchdog is parked far above it so the terminal event can
@@ -234,7 +234,10 @@ describe('ACP stall progress age', () => {
   // verdict, and it is what made these specs pass locally but report ages of 8
   // and 16 milliseconds on CI, where the teardown ordering differs. Once the
   // daemon has given up, nothing the child says counts as progress.
-  it('reports the real silence when the agent logs to stderr while shutting down', async () => {
+  const teardownCase = process.platform === 'win32'
+    ? 'reports the real silence when Windows terminates the stalled agent'
+    : 'reports the real silence when the agent logs to stderr while shutting down';
+  it(teardownCase, async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-acp-stall-teardown-bin-'));
     const fakeVela = await writeSilentlyStallingVela(binDir, 'vela-silent-stall-teardown-log', {
       stderrOnSigterm: true,
@@ -265,16 +268,10 @@ describe('ACP stall progress age', () => {
 
     const finished = await waitForRunFinished(run.id);
 
-    // Non-vacuity guard: the child really did exit through its SIGTERM handler,
-    // so its shutdown line really was written after the daemon's verdict.
-    //
-    // Read off the child's exit status rather than off `error_code`. The
-    // watchdog now NAMES its own verdict on the error frame, so the run carries
-    // the failure's code (`AGENT_EXECUTION_FAILED`) instead of a code derived
-    // from the exit it caused — which never described this failure anyway. The
-    // fact this guard needs is unchanged and still first-hand: 143 is the
-    // child's SIGTERM handler running.
-    expect(run.exitCode).toBe(143);
+    // On POSIX, 143 proves the agent ran its SIGTERM handler and wrote the
+    // shutdown line after the verdict. Windows terminates the command with
+    // exit code 1 without delivering a signal to that handler.
+    expect(run.exitCode).toBe(process.platform === 'win32' ? 1 : 143);
 
     expect(finished.failure_category).toBe('timeout');
     expect(finished.failure_detail).toBe('timeout');
@@ -530,18 +527,23 @@ async function writeSilentlyStallingVela(
     descendantPidFile?: string;
   } = {},
 ): Promise<string> {
-  const bin = path.join(dir, name);
-  await writeFile(bin, `#!/bin/sh
-if [ "$1" = "agent" ] && [ "$2" = "run" ]; then
-  export FAKE_VELA_STALL_AFTER_PROMPT=1
-  export FAKE_VELA_TEXT_BEFORE_STALL=1
-  export FAKE_VELA_STALL_HEARTBEAT_MS=0
-  export FAKE_VELA_REQUIRE_SET_MODEL=0
-${options.openToolBeforeStall ? '  export FAKE_VELA_OPEN_TOOL_BEFORE_STALL=1\n' : ''}${options.stderrOnSigterm ? '  export FAKE_VELA_STDERR_ON_SIGTERM=1\n' : ''}${options.ignoreSigterm ? '  export FAKE_VELA_IGNORE_SIGTERM=1\n' : ''}${options.descendantActivityFile ? `  export FAKE_VELA_DESCENDANT_ACTIVITY_FILE=${JSON.stringify(options.descendantActivityFile)}\n` : ''}${options.descendantPidFile ? `  export FAKE_VELA_DESCENDANT_PID_FILE=${JSON.stringify(options.descendantPidFile)}\n` : ''}fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  const env = {
+    FAKE_VELA_STALL_AFTER_PROMPT: '1',
+    FAKE_VELA_TEXT_BEFORE_STALL: '1',
+    FAKE_VELA_STALL_HEARTBEAT_MS: '0',
+    FAKE_VELA_REQUIRE_SET_MODEL: '0',
+    FAKE_VELA_OPEN_TOOL_BEFORE_STALL: options.openToolBeforeStall ? '1' : undefined,
+    FAKE_VELA_STDERR_ON_SIGTERM: options.stderrOnSigterm ? '1' : undefined,
+    FAKE_VELA_IGNORE_SIGTERM: options.ignoreSigterm ? '1' : undefined,
+    FAKE_VELA_DESCENDANT_ACTIVITY_FILE: options.descendantActivityFile,
+    FAKE_VELA_DESCENDANT_PID_FILE: options.descendantPidFile,
+  };
+  return writeNodeAgent(path.join(dir, name), `#!${process.execPath}
+if (process.argv[2] === 'agent' && process.argv[3] === 'run') {
+  Object.assign(process.env, ${JSON.stringify(env)});
+}
+import(${JSON.stringify(FAKE_VELA)});
+`);
 }
 
 function activityTickCount(file: string): number {

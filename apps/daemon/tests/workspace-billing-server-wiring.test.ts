@@ -1,6 +1,8 @@
 import type { Server, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -92,6 +94,7 @@ afterEach(async () => {
   // Do not delete the executable/log directory or restore its environment
   // until every owned child has exited; otherwise a late append recreates it.
   await drainVelaCommands();
+  (await import('../src/db.js')).closeDatabase();
   if (scratch) await rm(scratch, { recursive: true, force: true });
   scratch = null;
   for (const [key, value] of savedEnv) {
@@ -422,6 +425,7 @@ describe('server workspace billing runtime wiring', () => {
       await new Promise<void>((resolve) => daemon!.server.close(() => resolve()));
     daemon = null;
     await drainVelaCommands();
+    (await import('../src/db.js')).closeDatabase();
     await start();
     expect(await read()).toMatchObject({ workspaceBalance: { balanceUsd: '70.00' } });
   }, 60_000);
@@ -515,11 +519,5 @@ process.exit(1);
     'utf8',
   );
   const bin = join(root, 'vela');
-  await writeFile(
-    bin,
-    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`,
-    'utf8',
-  );
-  await chmod(bin, 0o755);
-  return bin;
+  return writeNodeAgent(bin, `#!${process.execPath}\nimport(${JSON.stringify(pathToFileURL(script).href)});\n`);
 }

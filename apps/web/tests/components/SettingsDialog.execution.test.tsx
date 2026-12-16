@@ -110,6 +110,7 @@ vi.mock('../../src/analytics/provider', () => ({
 }));
 
 import { SettingsDialog } from '../../src/components/SettingsDialog';
+import { DEFAULT_CONFIG } from '../../src/state/config';
 import { IntegrationsView } from '../../src/components/IntegrationsView';
 import type { AgentRefreshOptions, SettingsSection } from '../../src/components/SettingsDialog';
 import { reconcileAmrModelChoice } from '../../src/components/SettingsDialog';
@@ -623,7 +624,122 @@ describe('SettingsDialog privacy settings interactions', () => {
   });
 });
 
-describe('SettingsDialog execution settings BYOK interactions', () => {
+describe('SettingsDialog autosave and dismissal', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('surfaces autosave progress, success, and failure states outside the modal chrome', async () => {
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon' }, { initialSection: 'instructions' });
+    const input = screen.getByPlaceholderText(en['settings.customInstructionsPlaceholder']);
+    const save = deferred<void>();
+    onPersist.mockReturnValueOnce(save.promise);
+
+    fireEvent.change(input, { target: { value: 'Keep replies concise.' } });
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(399);
+    });
+    expect(onPersist).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(onPersist).toHaveBeenCalledWith(
+      expect.objectContaining({ customInstructions: 'Keep replies concise.' }),
+      expect.objectContaining({ forceMediaProviderSync: false }),
+    );
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    expect(screen.queryByText('All changes saved')).toBeNull();
+
+    await act(async () => {
+      save.resolve(undefined);
+      await save.promise;
+    });
+    const savedStatus = screen.getByText('All changes saved').closest('[role="status"]');
+    expect(savedStatus?.parentElement).toHaveClass('settings-autosave-layer');
+    expect(savedStatus?.closest('.settings-chrome')).toBeNull();
+
+    onPersist.mockRejectedValueOnce(new Error('daemon offline'));
+    fireEvent.change(input, { target: { value: 'Include examples.' } });
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(onPersist).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ customInstructions: 'Include examples.' }),
+      expect.objectContaining({ forceMediaProviderSync: false }),
+    );
+    const errorStatus = screen.getByText(/Couldn’t save changes/i).closest('[role="status"]');
+    expect(errorStatus?.parentElement).toHaveClass('settings-autosave-layer');
+    expect(errorStatus?.closest('.settings-chrome')).toBeNull();
+    expect(input).toHaveValue('Include examples.');
+  });
+
+  it('catches unmount flush failures for pending instruction edits', async () => {
+    const handleUnhandledRejection = vi.fn((event: PromiseRejectionEvent) => {
+      event.preventDefault();
+    });
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+
+    try {
+      const { onPersist, unmount } = renderSettingsDialog({ mode: 'daemon' }, { initialSection: 'instructions' });
+      onPersist.mockRejectedValueOnce(new Error('daemon unavailable'));
+      fireEvent.change(screen.getByPlaceholderText(en['settings.customInstructionsPlaceholder']), {
+        target: { value: 'Use accessible colors.' },
+      });
+      expect(screen.getByText('Saving…')).toBeTruthy();
+      expect(onPersist).not.toHaveBeenCalled();
+
+      unmount();
+      expect(onPersist).toHaveBeenCalledWith(
+        expect.objectContaining({ customInstructions: 'Use accessible colors.' }),
+        expect.objectContaining({ forceMediaProviderSync: false }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(onPersist).toHaveBeenCalledTimes(1);
+      expect(handleUnhandledRejection).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    }
+  });
+
+  it.each(['execution', 'media'] as const)(
+    'closes General from the %s deep link via the close button or backdrop with unsaved edits',
+    (initialSection) => {
+      for (const via of ['button', 'backdrop']) {
+        const view = renderSettingsDialog({ mode: 'daemon' }, { initialSection });
+        expect(screen.getByRole('button', { name: /^General/i })).toHaveClass('active');
+        const sound = within(screen.getByRole('group', { name: 'Completion sound' }));
+        fireEvent.click(sound.getByRole('button', { name: 'inactive' }));
+        expect(sound.getByRole('button', { name: 'inactive', pressed: true })).toBeTruthy();
+        expect(screen.getByText('Saving…')).toBeTruthy();
+        expect(view.onPersist).not.toHaveBeenCalled();
+        expect(view.onClose).not.toHaveBeenCalled();
+
+        fireEvent.click(via === 'button'
+          ? screen.getByRole('button', { name: 'Close' })
+          : view.container.querySelector('.modal-backdrop') as HTMLElement);
+        expect(view.onClose).toHaveBeenCalledTimes(1);
+        view.unmount();
+        expect(view.onPersist).toHaveBeenCalledTimes(1);
+        expect(view.onPersist).toHaveBeenCalledWith(
+          expect.objectContaining({ notifications: expect.objectContaining({ soundEnabled: false }) }),
+          expect.objectContaining({ forceMediaProviderSync: false }),
+        );
+      }
+    },
+  );
+});
+
+describe('SettingsDialog navigation and Labs', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -662,6 +778,101 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Exit fullscreen' }));
     expect(dialog.classList.contains('settings-fullscreen')).toBe(false);
+  });
+
+  it('hides the BYOK OpenCode file-access notice when Local CLI mode is selected', () => {
+    renderSettingsDialog({ mode: 'daemon' });
+
+    expect(screen.queryByTestId('settings-byok-no-file-tools-notice')).toBeNull();
+  });
+
+  it('hides the Labs navigation when no experiments are available', () => {
+    renderSettingsDialog();
+    expect(screen.queryByRole('button', { name: /Labs/i })).toBeNull();
+    expect(screen.queryByTestId('labs-harness-switch')).toBeNull();
+  });
+
+  describe('Labs availability', () => {
+    function registerExperiment() {
+      labsExperiments.push({
+        id: 'test-experiment',
+        Component: () => <input type="checkbox" role="switch" aria-label="Test experiment" />,
+      });
+    }
+
+    function expectGeneral() {
+      expect(screen.getByRole('button', { name: /General/i })).toHaveClass('active');
+      expect(screen.queryByRole('switch', { name: 'Test experiment' })).toBeNull();
+    }
+
+    it('resolves an empty Labs deep link to General, including its analytics', () => {
+      renderSettingsDialog({}, { initialSection: 'labs' });
+      expectGeneral();
+      const views = analyticsTrackMock.mock.calls.filter(([event]) => event === 'settings_view');
+      expect(views.length).toBeGreaterThan(0);
+      expect(views.every(([, props]) => props.area === settingsSectionToTracking('general'))).toBe(true);
+    });
+
+    it('shows registered experiments even when their switches are all off', () => {
+      registerExperiment();
+      renderSettingsDialog();
+      fireEvent.click(screen.getByRole('button', { name: /Labs/i }));
+      expect(screen.getByRole('button', { name: /Labs/i })).toHaveClass('active');
+      expect(screen.getByRole('switch', { name: 'Test experiment' })).not.toBeChecked();
+    });
+
+    it('leaves an emptied Labs page and stays in General when experiments return', () => {
+      registerExperiment();
+      const view = renderSettingsDialog({}, { initialSection: 'labs' });
+      expect(screen.getByRole('switch', { name: 'Test experiment' })).toBeTruthy();
+      labsExperiments.length = 0;
+      view.rerenderSection();
+      expectGeneral();
+      expect(screen.queryByRole('button', { name: /Labs/i })).toBeNull();
+      registerExperiment();
+      view.rerenderSection();
+      expectGeneral();
+      expect(screen.getByRole('button', { name: /Labs/i })).not.toHaveClass('active');
+    });
+
+    it('discards a later empty Labs request before experiments return', () => {
+      const view = renderSettingsDialog();
+      view.rerenderSection('labs');
+      expectGeneral();
+      registerExperiment();
+      view.rerenderSection('labs');
+      expectGeneral();
+    });
+
+    it('honors a simultaneous deep link when the Labs page becomes empty', () => {
+      registerExperiment();
+      const view = renderSettingsDialog({}, { initialSection: 'labs' });
+      labsExperiments.length = 0;
+      view.rerenderSection('privacy');
+      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
+    });
+
+    it('does not reset another selected section when availability changes', () => {
+      registerExperiment();
+      const view = renderSettingsDialog();
+      fireEvent.click(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i }));
+      labsExperiments.length = 0;
+      view.rerenderSection();
+      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
+      registerExperiment();
+      view.rerenderSection();
+      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
+    });
+  });
+});
+
+// The upstream editor tabs were removed from Settings in the Nimi app.
+// Keep only their control-specific tests with those tabs. The shared settings
+// behaviors above and App.mediaProviders' Nimi handoff still run.
+describe.skipIf(DEFAULT_CONFIG.agentId === 'nimi')('SettingsDialog execution settings BYOK interactions', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
   });
 
   it('renders BYOK provider preset tabs and toggles API key visibility', () => {
@@ -852,12 +1063,6 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Google Gemini' }));
     expect(screen.getByTestId('settings-byok-no-file-tools-trigger')).toBeTruthy();
-  });
-
-  it('hides the BYOK OpenCode file-access notice when Local CLI mode is selected', () => {
-    renderSettingsDialog({ mode: 'daemon' });
-
-    expect(screen.queryByTestId('settings-byok-no-file-tools-notice')).toBeNull();
   });
 
   it('only persists Max tokens overrides within the supported BYOK range', async () => {
@@ -1326,144 +1531,6 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
         expect.any(Object),
       ),
     );
-  });
-
-  it('surfaces autosave progress, success, and failure states outside the modal chrome', async () => {
-    const first = renderSettingsDialog();
-
-    fireEvent.change(screen.getByLabelText('API key'), {
-      target: { value: 'sk-ant-saved' },
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('Saving…')).toBeTruthy();
-    });
-    await waitFor(() => {
-      expect(screen.getByText('All changes saved')).toBeTruthy();
-    });
-    const savedStatus = screen.getByText('All changes saved').closest('[role="status"]');
-    expect(savedStatus?.parentElement).toHaveClass('settings-autosave-layer');
-    expect(savedStatus?.closest('.settings-chrome')).toBeNull();
-    expect(first.onPersist).toHaveBeenCalledWith(
-      expect.objectContaining({ apiKey: 'sk-ant-saved' }),
-      expect.any(Object),
-    );
-
-    cleanup();
-
-    const second = renderSettingsDialog();
-    second.onPersist.mockRejectedValueOnce(new Error('daemon offline'));
-
-    fireEvent.change(screen.getByLabelText('API key'), {
-      target: { value: 'sk-ant-error' },
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('Saving…')).toBeTruthy();
-    });
-    await waitFor(() => {
-      expect(screen.getByText(/Couldn’t save changes/i)).toBeTruthy();
-    });
-    const errorStatus = screen.getByText(/Couldn’t save changes/i).closest('[role="status"]');
-    expect(errorStatus?.parentElement).toHaveClass('settings-autosave-layer');
-  });
-
-  it('hides the Labs navigation when no experiments are available', () => {
-    renderSettingsDialog();
-    expect(screen.queryByRole('button', { name: /Labs/i })).toBeNull();
-    expect(screen.queryByTestId('labs-harness-switch')).toBeNull();
-  });
-
-  describe('Labs availability', () => {
-    function registerExperiment() {
-      labsExperiments.push({
-        id: 'test-experiment',
-        Component: () => <input type="checkbox" role="switch" aria-label="Test experiment" />,
-      });
-    }
-
-    function expectGeneral() {
-      expect(screen.getByRole('button', { name: /General/i })).toHaveClass('active');
-      expect(screen.queryByRole('switch', { name: 'Test experiment' })).toBeNull();
-    }
-
-    it('resolves an empty Labs deep link to General, including its analytics', () => {
-      renderSettingsDialog({}, { initialSection: 'labs' });
-      expectGeneral();
-      const views = analyticsTrackMock.mock.calls.filter(([event]) => event === 'settings_view');
-      expect(views.length).toBeGreaterThan(0);
-      expect(views.every(([, props]) => props.area === settingsSectionToTracking('general'))).toBe(true);
-    });
-
-    it('shows registered experiments even when their switches are all off', () => {
-      registerExperiment();
-      renderSettingsDialog();
-      fireEvent.click(screen.getByRole('button', { name: /Labs/i }));
-      expect(screen.getByRole('button', { name: /Labs/i })).toHaveClass('active');
-      expect(screen.getByRole('switch', { name: 'Test experiment' })).not.toBeChecked();
-    });
-
-    it('leaves an emptied Labs page and stays in General when experiments return', () => {
-      registerExperiment();
-      const view = renderSettingsDialog({}, { initialSection: 'labs' });
-      expect(screen.getByRole('switch', { name: 'Test experiment' })).toBeTruthy();
-      labsExperiments.length = 0;
-      view.rerenderSection();
-      expectGeneral();
-      expect(screen.queryByRole('button', { name: /Labs/i })).toBeNull();
-      registerExperiment();
-      view.rerenderSection();
-      expectGeneral();
-      expect(screen.getByRole('button', { name: /Labs/i })).not.toHaveClass('active');
-    });
-
-    it('discards a later empty Labs request before experiments return', () => {
-      const view = renderSettingsDialog();
-      view.rerenderSection('labs');
-      expectGeneral();
-      registerExperiment();
-      view.rerenderSection('labs');
-      expectGeneral();
-    });
-
-    it('honors a simultaneous deep link when the Labs page becomes empty', () => {
-      registerExperiment();
-      const view = renderSettingsDialog({}, { initialSection: 'labs' });
-      labsExperiments.length = 0;
-      view.rerenderSection('privacy');
-      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
-    });
-
-    it('does not reset another selected section when availability changes', () => {
-      registerExperiment();
-      const view = renderSettingsDialog();
-      fireEvent.click(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i }));
-      labsExperiments.length = 0;
-      view.rerenderSection();
-      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
-      registerExperiment();
-      view.rerenderSection();
-      expect(within(view.container.querySelector('.settings-sidebar') as HTMLElement).getByRole('button', { name: /^Privacy/i })).toHaveClass('active');
-    });
-  });
-
-  it('closes BYOK via the close button or backdrop', () => {
-    const first = renderSettingsDialog();
-
-    fireEvent.change(screen.getByLabelText('API key'), {
-      target: { value: 'sk-unsaved' },
-    });
-    fireEvent.click(first.container.querySelector('.settings-close') as HTMLElement);
-    expect(first.onClose).toHaveBeenCalledTimes(1);
-
-    cleanup();
-
-    const second = renderSettingsDialog();
-    fireEvent.change(screen.getByLabelText('API key'), {
-      target: { value: 'sk-unsaved-2' },
-    });
-    fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement);
-    expect(second.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('shows Azure-specific fields and autosaves an Azure config', async () => {
@@ -2834,7 +2901,7 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
   });
 });
 
-describe('SettingsDialog execution settings Local CLI interactions', () => {
+describe.skipIf(DEFAULT_CONFIG.agentId === 'nimi')('SettingsDialog execution settings Local CLI interactions', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -4669,7 +4736,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
   });
 });
 
-describe('SettingsDialog media providers interactions', () => {
+describe.skipIf(DEFAULT_CONFIG.agentId === 'nimi')('SettingsDialog media providers interactions', () => {
   afterEach(() => {
     cleanup();
   });
@@ -4894,76 +4961,6 @@ describe('SettingsDialog media providers interactions', () => {
       }),
       { forceMediaProviderSync: true },
     );
-  });
-
-  it('catches unmount flush failures for pending media-provider autosaves', async () => {
-    const rejection = new Error('daemon unavailable');
-    const handleUnhandledRejection = vi.fn((event: PromiseRejectionEvent) => {
-      event.preventDefault();
-    });
-    window.addEventListener('unhandledrejection', handleUnhandledRejection);
-
-    try {
-      const { onPersist, unmount } = renderSettingsDialog(
-        { mode: 'daemon', agentId: 'codex' },
-        { initialSection: 'media' },
-      );
-      onPersist.mockRejectedValueOnce(rejection);
-
-      // #5517 layout: select the OpenAI pill first — nothing is configured
-      // here, so the default detail card is the first alphabetical provider.
-      fireEvent.click(screen.getByRole('tab', { name: /OpenAI/ }));
-      fireEvent.change(screen.getByLabelText('OpenAI API key'), {
-        target: { value: 'sk-unmount-media' },
-      });
-
-      await waitFor(() => {
-        expect(screen.getByText('Saving…')).toBeTruthy();
-      });
-      unmount();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(onPersist).toHaveBeenCalledWith(
-        expect.objectContaining({
-          mediaProviders: expect.objectContaining({
-            openai: expect.objectContaining({ apiKey: 'sk-unmount-media' }),
-          }),
-        }),
-        expect.objectContaining({ forceMediaProviderSync: true }),
-      );
-      expect(handleUnhandledRejection).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
-    }
-  });
-
-  it('closes media settings via the close button or backdrop', () => {
-    const first = renderSettingsDialog(
-      { mode: 'daemon', agentId: 'codex' },
-      { initialSection: 'media' },
-    );
-
-    // #5517 layout: select the OpenAI pill before editing its detail card.
-    fireEvent.click(screen.getByRole('tab', { name: /OpenAI/ }));
-    fireEvent.change(screen.getByLabelText('OpenAI API key'), {
-      target: { value: 'sk-unsaved-media' },
-    });
-    fireEvent.click(first.container.querySelector('.settings-close') as HTMLElement);
-    expect(first.onClose).toHaveBeenCalledTimes(1);
-
-    cleanup();
-
-    const second = renderSettingsDialog(
-      { mode: 'daemon', agentId: 'codex' },
-      { initialSection: 'media' },
-    );
-    fireEvent.click(screen.getByRole('tab', { name: /OpenAI/ }));
-    fireEvent.change(screen.getByLabelText('OpenAI API key'), {
-      target: { value: 'sk-unsaved-media-2' },
-    });
-    fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement);
-    expect(second.onClose).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -6049,6 +6046,17 @@ describe('SettingsDialog about interactions', () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('does not offer legacy provider setup in Nimi About', () => {
+    const onResetOnboarding = vi.fn();
+    renderSettingsDialog(
+      { mode: 'daemon', agentId: 'nimi', onboardingCompleted: true },
+      { initialSection: 'about', onResetOnboarding },
+    );
+    expect(screen.getByRole('heading', { name: en['diagnostics.exportTitle'] })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: en['settings.resetOnboardingButton'] })).toBeNull();
+    expect(onResetOnboarding).not.toHaveBeenCalled();
   });
 
   it('drops a pending autosave when explicit onboarding reset unmounts Settings', () => {

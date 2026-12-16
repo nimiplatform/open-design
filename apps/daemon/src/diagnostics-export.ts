@@ -178,7 +178,7 @@ export function resolveDaemonPreviousLogPath(
       contract: OPEN_DESIGN_SIDECAR_CONTRACT,
       runtimeRoot: namespaceRoot,
     });
-    return `${dirname(latest)}/previous.log`;
+    return join(dirname(latest), 'previous.log');
   } catch {
     return null;
   }
@@ -220,7 +220,7 @@ async function buildSidecarLogSources(
     // unconditionally would stamp missing-file placeholders and manifest
     // noise into every dev bundle — the same reason renderer.log stays
     // desktop-only above.
-    const previousLogPath = `${dirname(absolutePath)}/previous.log`;
+    const previousLogPath = join(dirname(absolutePath), 'previous.log');
     if (await shouldListOptionalSource(previousLogPath)) {
       sources.push({
         name: `logs/${app}/previous.log`,
@@ -236,7 +236,7 @@ async function buildSidecarLogSources(
     if (app === APP_KEYS.DESKTOP) {
       sources.push({
         name: `logs/${app}/renderer.log`,
-        absolutePath: `${dirname(absolutePath)}/renderer.log`,
+        absolutePath: join(dirname(absolutePath), 'renderer.log'),
         kind: 'text',
         tailBytes: TAIL_BYTES_PER_LOG,
       });
@@ -246,7 +246,7 @@ async function buildSidecarLogSources(
       // which the text logs alone can't.
       sources.push({
         name: `logs/${app}/gpu-info.json`,
-        absolutePath: `${dirname(absolutePath)}/gpu-info.json`,
+        absolutePath: join(dirname(absolutePath), 'gpu-info.json'),
         kind: 'json',
       });
     }

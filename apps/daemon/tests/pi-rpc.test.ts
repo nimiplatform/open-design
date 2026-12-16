@@ -1,4 +1,4 @@
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { parsePiModels, mapPiRpcEvent, attachPiRpcSession } from '../src/agent-protocol/index.js';
@@ -1240,6 +1240,33 @@ test('attachPiRpcSession captures the native sessionFile reported by its own get
   feedStdoutLines(child, [{ type: 'agent_end' }]);
   assert.equal(session.getLastSessionPath(), '/agent-home/sessions/current.jsonl');
   closeStdout(child);
+});
+
+test('Pi reports a host shutdown only when the process tree actually receives the signal', () => {
+  vi.useFakeTimers();
+  try {
+    const child = createMockChild();
+    const pending: Array<() => void> = [];
+    const session = attachPiRpcSession({
+      child: child as unknown as ChildProcess,
+      prompt: 'test',
+      send: () => {},
+      terminateTree: (onSignal) => { if (onSignal) pending.push(onSignal); },
+    });
+    const prompt = parseJsonRecord(child.stdin.read().toString().trim());
+    feedStdoutLines(child, [
+      { type: 'response', id: prompt.id, success: true },
+      { type: 'agent_end' },
+    ]);
+    vi.runAllTimers();
+    assert.equal(pending.length, 1);
+    assert.equal(session.completionShutdownRequested(), false);
+    pending[0]!();
+    assert.equal(session.completionShutdownRequested(), true);
+    closeStdout(child);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('attachPiRpcSession keeps generation non-blocking when get_state is unsupported or unanswered', () => {

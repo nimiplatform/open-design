@@ -31,6 +31,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { FileOpsSummary } from '../../../src/components/FileOpsSummary';
+import { previewResponse } from '../../helpers/project-preview';
 import { HtmlProjectCoverFrame } from '../../../src/components/project-cover';
 import {
   ARTIFACT_CARD_LOAD_BUDGET,
@@ -172,7 +173,8 @@ beforeEach(() => {
   ioRecords.length = 0;
   resetThumbnailLoadGateForTests();
   vi.stubGlobal('IntersectionObserver', StubIntersectionObserver);
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 200 })));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    previewResponse(input) ?? new Response('', { status: 200 })));
 });
 
 afterEach(() => {

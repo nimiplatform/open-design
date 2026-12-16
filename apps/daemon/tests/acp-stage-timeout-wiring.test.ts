@@ -1,12 +1,12 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
-import path, { delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { startServer } from '../src/server.js';
+import { isolatedAgentPath, writeAcpCliShim } from './helpers/node-agent.js';
 
 /**
  * Wiring coverage for the ACP stage-watchdog failure, driven through the FULL
@@ -60,8 +60,6 @@ type PersistedStatusEvent = {
   retryable?: unknown;
 };
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_ACP_CLI = path.join(HERE, 'fixtures', 'fake-acp-handshake-cli.mjs');
 const AGENT_ID = 'kimi';
 const AGENT_BIN = 'kimi';
 /** Short enough to keep the suite fast, long enough to clear the handshake. */
@@ -92,7 +90,7 @@ describe('ACP stage timeout — server wiring', () => {
 
   it('reaches the chat as a named, retryable timeout on every surface', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-acp-stage-timeout-bin-'));
-    await writeStallingAcpCliShim(binDir, AGENT_BIN);
+    await writeAcpCliShim(binDir, AGENT_BIN, { cliVersion: '1.0.0', promptStall: true });
     isolateAgentDetection(binDir, agentHomeDir);
     clearTelemetryEnv();
     // Only the ACP stage watchdog may end this turn: the chat-level inactivity
@@ -146,23 +144,6 @@ describe('ACP stage timeout — server wiring', () => {
  * `session/prompt` — the shape of the reported run, where a `Write` tool call
  * produced zero bytes until the watchdog gave up.
  */
-async function writeStallingAcpCliShim(dir: string, name: string): Promise<string> {
-  const bin = path.join(dir, name);
-  await writeFile(
-    bin,
-    [
-      '#!/bin/sh',
-      'export FAKE_ACP_CLI_VERSION="1.0.0"',
-      'export FAKE_ACP_PROMPT_STALL=1',
-      `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_ACP_CLI)} "$@"`,
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  await chmod(bin, 0o755);
-  return bin;
-}
-
 /**
  * Makes the fixture CLI the only agent CLI detection can find, so the run does
  * not drag the host's real agent binaries through a `--version` probe. Same
@@ -170,7 +151,7 @@ async function writeStallingAcpCliShim(dir: string, name: string): Promise<strin
  */
 function isolateAgentDetection(dir: string, homeDir: string): void {
   process.env.OD_AGENT_HOME = homeDir;
-  process.env.PATH = [dir, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter);
+  process.env.PATH = isolatedAgentPath(dir);
 }
 
 async function readRunEvents(eventsLogPath: string): Promise<Array<{ event: string; data: unknown }>> {

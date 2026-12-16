@@ -1,19 +1,16 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { EOL, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
+import { runWorkflowPython } from "@/vitest/workflow-python";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const script = path.join(repoRoot, ".github/scripts/template.py");
 
 function render(args: string[]) {
-  return spawnSync("python3", [script, ...args], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
+  return runWorkflowPython(repoRoot, [script, ...args]);
 }
 
 describe("GitHub workflow text templates", () => {
@@ -47,7 +44,7 @@ describe("GitHub workflow text templates", () => {
       expect(result.status).toBe(0);
       expect(result.stdout).toBe("");
       expect(readFileSync(output, "utf8")).toContain(
-        "<!-- merge-queue-needs-validation -->\nEjected from the merge queue",
+        `<!-- merge-queue-needs-validation -->${EOL}Ejected from the merge queue`,
       );
     } finally {
       rmSync(temporaryRoot, { recursive: true, force: true });

@@ -13,8 +13,8 @@ import {
   createAmrTerminalReportOutboxStore,
   migrateAmrTerminalReportOutbox,
 } from '../../src/storage/amr-terminal-report-outbox.js';
+import { writeVelaCliShim } from '../helpers/node-agent.js';
 
-const fakeVela = path.resolve('tests/fixtures/fake-vela.mjs');
 let tempDir: string | null = null;
 
 afterEach(() => {
@@ -37,7 +37,7 @@ describe('canonical Vela terminal command integration', () => {
         FAKE_VELA_TERMINAL_LOG: logPath,
       },
       configuredEnv: {
-        VELA_BIN: fakeVela,
+        VELA_BIN: await writeVelaCliShim(tempDir),
         VELA_INVOCATION_SOURCE: 'open-design',
       },
       maxBuffer: 64 * 1024,
@@ -75,7 +75,7 @@ describe('canonical Vela terminal command integration', () => {
       JSON.stringify({
         agentCliEnv: {
           amr: {
-            VELA_BIN: fakeVela,
+            VELA_BIN: await writeVelaCliShim(tempDir),
             FAKE_VELA_TERMINAL_LOG: logPath,
           },
         },

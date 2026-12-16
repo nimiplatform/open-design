@@ -9,6 +9,7 @@ import {
   _activeWatcherCount,
   _resetForTests,
   makeIgnored,
+  pauseProjectWatch,
   subscribe,
   type ProjectWatchEvent,
   type ProjectWatcherOptions,
@@ -120,6 +121,53 @@ describe('project-watchers (refcounting)', () => {
     await sub2.unsubscribe();
     expect(_activeWatcherCount()).toBe(0);
     expect(factoryCloses).toBe(1);
+  });
+
+  it('defers first attachment during a swap and honors a disconnect before ready', async () => {
+    const { root, projectId } = await makeProjectsRoot();
+    const options = { _watcherFactory: fakeFactory() };
+    const resume = await pauseProjectWatch(path.join(root, projectId));
+    const canceled = subscribe(root, projectId, () => {}, options);
+    const active = subscribe(root, projectId, () => {}, options);
+    try {
+      await canceled.unsubscribe();
+      expect(_activeWatcherCount()).toBe(0);
+      await resume();
+      await canceled.ready;
+      await active.ready;
+      expect(_activeWatcherCount()).toBe(1);
+    } finally {
+      await active.unsubscribe();
+      await rm(root, { recursive: true, force: true });
+    }
+    expect(_activeWatcherCount()).toBe(0);
+    expect(factoryCloses).toBe(1);
+  });
+
+  it('waits for a closing file handle before swapping a project directory', async () => {
+    const { root, projectId } = await makeProjectsRoot();
+    let finishScan!: () => void;
+    const entry = fakeFactory()(path.join(root, projectId), { ignored: () => false, awaitWriteFinish: false });
+    entry.ready = new Promise<void>((resolve) => { finishScan = resolve; });
+    const sub = subscribe(root, projectId, () => {}, { _watcherFactory: () => entry });
+    const closing = sub.unsubscribe();
+    const swap = pauseProjectWatch(entry.dir);
+    const reconnect = subscribe(root, projectId, () => {}, { _watcherFactory: fakeFactory() });
+    try {
+      expect(factoryCloses).toBe(0);
+      finishScan();
+      const resume = await swap;
+      expect(factoryCloses).toBe(1);
+      await closing;
+      expect(_activeWatcherCount()).toBe(0);
+      await resume();
+      await reconnect.ready;
+      expect(_activeWatcherCount()).toBe(1);
+    } finally {
+      await reconnect.unsubscribe();
+      await rm(root, { recursive: true, force: true });
+    }
+    expect(factoryCloses).toBe(2);
   });
 
   it('separate projects get separate watchers', async () => {

@@ -23,6 +23,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FileOpsSummary } from '../../../src/components/FileOpsSummary';
+import { previewResponse } from '../../helpers/project-preview';
 import {
   ARTIFACT_CARD_LOAD_BUDGET,
   THUMBNAIL_LOAD_BUDGET,
@@ -81,7 +82,8 @@ async function settleAll(settled: Set<Element>): Promise<void> {
 beforeEach(() => {
   resetThumbnailLoadGateForTests();
   // 封面挂 iframe 之前会先 HEAD 验一下文件在不在
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 200 })));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    previewResponse(input) ?? new Response('', { status: 200 })));
 });
 
 afterEach(() => {
@@ -127,6 +129,7 @@ describe('产物卡的并发预算', () => {
     // 限流到 K 之后把剩下的丢掉,也能过上面那条「不超过预算」——
     // 所以这里必须钉「12 个 src 全部真的挂过 iframe」。
     expect(seen.size).toBe(12);
+    for (const url of seen) expect(url).toContain('/api/projects/proj-drain/preview/scope-live/');
   });
 
   it('进项目路由把缩略图闸挂起时,产物卡照样拿得到槽位', async () => {

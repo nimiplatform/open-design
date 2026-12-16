@@ -13,6 +13,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { closeDatabase, openDatabase, upsertMessage } from '../../src/db.js';
+import { evidenceStore } from '../../src/services/evidence-delivery.js';
 
 import { createSnapshot } from '../../src/plugins/snapshots.js';
 import {
@@ -198,8 +199,11 @@ describe('task observation rollout', () => {
     seedCompletedTask(db);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     closeDatabase();
+    if (fs.existsSync(path.join(tempDir, 'telemetry', 'outbox.sqlite'))) {
+      (await evidenceStore(tempDir)).close();
+    }
     fs.rmSync(tempDir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.restoreAllMocks();

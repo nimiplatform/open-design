@@ -16,9 +16,7 @@ import type {
 import type { AnalyticsContext } from '../analytics.js';
 import { defaultMediaExecutionPolicy, mediaPolicyDenial } from '../media/policy.js';
 import { formatMediaTaskDiagnostic } from '../media/diagnostics.js';
-import { findMediaModel, type MediaModel } from '../media/models.js';
-import { fetchVelaImageModels, fetchVelaVideoModels } from '../media/vela.js';
-import type { CloudVideoModelsResponse } from '@open-design/contracts';
+import { findMediaModel } from '../media/models.js';
 import type { ImageGenerationRequestSummary } from '../media/image-generation-retry.js';
 import type { RouteDeps } from '../server-context.js';
 import type {
@@ -26,12 +24,6 @@ import type {
   AuthorizeProjectToolRequest,
 } from '../collab/project-request-authority.js';
 import { proxyDispatcherRequestInit } from '../connectionTest.js';
-import {
-  aihubmixCatalogUrl,
-  parseAIHubMixCatalog,
-  AIHUBMIX_DEFAULT_BASE_URL,
-  type AIHubMixCatalogType,
-} from '../integrations/aihubmix.js';
 import { isSandboxModeEnabled } from '../sandbox-mode.js';
 import { createChatArtifactBlobStore } from '../chat-artifacts/blob-store.js';
 import { captureChatArtifactSnapshotFromBytes } from '../chat-artifacts/capture.js';
@@ -55,6 +47,12 @@ import { normalizePersistedAutomationWorkspaceScope } from '../automations/works
 
 const LONG_MEDIA_PROXY_TIMEOUT_MS = 10 * 60 * 1000;
 const MEDIA_FILE_MTIME_TOLERANCE_MS = 1;
+
+// Browser proxies can send Basic auth. Only Bearer selects the tool path,
+// including a bare scheme, which must fail as a missing credential.
+function usesToolToken(header: string | undefined): boolean {
+  return typeof header === 'string' && /^Bearer(?:\s|$)/i.test(header.trim());
+}
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -180,12 +178,6 @@ function mediaProviderId(model: string): string | undefined {
   if (model.startsWith('aihubmix-')) return 'aihubmix';
   return undefined;
 }
-
-// Short in-memory cache for the AIHubMix media catalogue so the picker can
-// refresh without hammering the upstream public endpoint. Keyed by
-// `${baseUrl}|${type}`. Values expire after AIHUBMIX_CATALOG_TTL_MS.
-const AIHUBMIX_CATALOG_TTL_MS = 5 * 60 * 1000;
-const aihubmixCatalogCache = new Map<string, { at: number; models: Array<{ id: string; label: string }> }>();
 
 export interface RegisterMediaRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'ids' | 'auth' | 'media' | 'appConfig' | 'orbit' | 'nativeDialogs' | 'projectStore' | 'projectFiles' | 'conversations' | 'research'> {
   authorizeProjectRequest: AuthorizeProjectRequest;
@@ -690,6 +682,30 @@ export function registerMediaRoutes(app: Express, ctx: RegisterMediaRoutesDeps) 
     }
   };
   app.get('/api/media/models', async (req, res) => {
+    if (req.query.cloud === 'true') {
+      if (!isLocalSameOrigin(req, getResolvedPort())) {
+        return res.status(403).json({ error: 'cross-origin request rejected' });
+      }
+      const { projectId } = req.query;
+      if (projectId !== undefined && typeof projectId !== 'string') {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'Expected one project id.');
+      }
+      if (usesToolToken(req.get('authorization'))) {
+        const grant = authorizeToolRequest(req, res, 'media:generate');
+        if (!grant) return;
+        if (requestProjectOverride(projectId, grant.projectId)) {
+          return sendApiError(res, 403, 'FORBIDDEN', 'The requested project does not match the tool grant.');
+        }
+        if (!await ctx.authorizeProjectToolRequest(res, grant.projectId, { mode: 'read' }, grant.runId)) return;
+      } else {
+        if (!projectId) return sendApiError(res, 400, 'BAD_REQUEST', 'A project is required for a cloud catalog request.');
+        if (!await ctx.authorizeProjectRequest(req, res, projectId, { mode: 'read' })) return;
+      }
+
+      // The static list describes supported operations. It cannot prove
+      // which cloud models this account can use.
+      return sendApiError(res, 503, 'MEDIA_CATALOG_UNAVAILABLE', 'Check cloud model availability in Nimi.');
+    }
     res.json({
       providers: MEDIA_PROVIDERS,
       image: IMAGE_MODELS,
@@ -1302,20 +1318,7 @@ export function registerMediaRoutes(app: Express, ctx: RegisterMediaRoutesDeps) 
     if (!isLocalSameOrigin(req, getResolvedPort())) {
       return res.status(403).json({ error: 'cross-origin request rejected' });
     }
-    const authorizationHeader = req.get('authorization');
-    // Only a Bearer credential chooses the tool-token lane: that is the sole
-    // shape `bearerTokenFromRequest` parses. A reverse proxy that
-    // authenticates browsers itself forwards its own `Authorization: Basic
-    // ...`, which can never satisfy the lane, so claiming it here failed
-    // every proxied wait with TOOL_TOKEN_MISSING. Once a Bearer caller does
-    // choose the lane, invalid, expired, or under-scoped credentials must not
-    // downgrade to project authorization.
-    // Classify the scheme independently of whether a token follows it: a bare
-    // `Bearer` (or `Bearer ` trimmed to it) is still a caller reaching for the
-    // tool-token lane and must keep failing closed with TOOL_TOKEN_MISSING
-    // rather than downgrading to browser project authority.
-    const usesToolTokenLane = typeof authorizationHeader === 'string'
-      && /^Bearer(?:\s|$)/i.test(authorizationHeader.trim());
+    const usesToolTokenLane = usesToolToken(req.get('authorization'));
     const toolGrant = usesToolTokenLane
       ? authorizeToolRequest(
           req,

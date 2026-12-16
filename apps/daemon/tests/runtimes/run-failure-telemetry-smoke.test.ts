@@ -1,8 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path, { delimiter } from 'node:path';
+import type { TaskTelemetryStatus } from '@open-design/contracts';
 import { register } from 'prom-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,8 @@ import { claudeAgentDef } from '../../src/runtimes/defs/claude.js';
 import { classifyRunFailure } from '../../src/run-failure-classification.js';
 import { summarizeRunDiagnosticsForAnalytics } from '../../src/run-diagnostics.js';
 import { deriveRunErrorCode, runResultFromStatus } from '../../src/run-result.js';
+import { writeNodeAgent } from '../helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from '../helpers/stalled-agent.js';
 
 type StartedServer = {
   url: string;
@@ -35,6 +38,7 @@ type RunStatus = {
   failureDetail: string | null;
   eventsLogPath: string;
   strategyTask?: unknown;
+  taskTelemetry?: TaskTelemetryStatus;
 };
 
 type RunEvent = {
@@ -66,19 +70,20 @@ describe('run failure telemetry smoke', () => {
   afterEach(async () => {
     restoreSetTimeout?.();
     restoreSetTimeout = null;
-    await stopDaemon();
-    await Promise.resolve(ingestion?.close());
-    ingestion = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
-    binDir = null;
-    for (const root of dataDirs) await removeDataDir(root);
-    dataDirs = [];
-    restoreEnv(originalEnv);
-    // server.ts registers prom-client metrics on the shared default registry
-    // at import time, so the registry has to be emptied before the next case
-    // re-imports it against its own data root.
-    register.clear();
-    vi.resetModules();
+    try {
+      await stopDaemon();
+      await Promise.resolve(ingestion?.close());
+      ingestion = null;
+      if (binDir) await removeFakeAgent(binDir);
+      binDir = null;
+      for (const root of dataDirs) await removeDataDir(root);
+    } finally {
+      dataDirs = [];
+      restoreEnv(originalEnv);
+      // A failed cleanup must not leak the rollout mode or metric registrations.
+      register.clear();
+      vi.resetModules();
+    }
   });
 
   async function stopDaemon(): Promise<void> {
@@ -89,6 +94,11 @@ describe('run failure telemetry smoke', () => {
     current.server.closeAllConnections?.();
     current.server.closeIdleConnections?.();
     await new Promise<void>((resolve) => current.server.close(() => resolve()));
+    // The outbox is cached per data root in this daemon's module instance.
+    // Close it before resetModules drops access to that cache on the next boot.
+    const { evidenceStore } = await import('../../src/services/evidence-delivery.js');
+    (await evidenceStore(dataDirs.at(-1)!)).close();
+    (await import('../../src/db.js')).closeDatabase();
   }
 
   /**
@@ -118,15 +128,15 @@ describe('run failure telemetry smoke', () => {
 
   it('drives representative failed runs through analytics and Langfuse diagnostics', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-run-failure-smoke-bin-'));
-    await writeFakeClaude(binDir, 'claude-auth', [
+    const authBin = await writeFakeClaude(binDir, 'claude-auth', [
       'HTTP 401 Unauthorized: invalid API key.',
       'Please run /login.',
     ].join(' '));
-    await writeFakeClaude(binDir, 'claude-rate-limit', [
+    const rateLimitBin = await writeFakeClaude(binDir, 'claude-rate-limit', [
       'HTTP 429 Too Many Requests: rate limit exceeded by upstream provider.',
       'Retry after 30 seconds.',
     ].join(' '));
-    await writeFakeClaude(binDir, 'claude-upstream', [
+    const upstreamBin = await writeFakeClaude(binDir, 'claude-upstream', [
       'HTTP 503 Service Unavailable: upstream provider unavailable.',
       'Gateway timeout while waiting for first token.',
       // stderr is free text, so it can carry a local path. The delivered tail
@@ -136,8 +146,8 @@ describe('run failure telemetry smoke', () => {
       'Loaded config from /Users/od-smoke-user/.config/open-design/creds.json',
       'via /opt/od-smoke-user/state.json.',
     ].join(' '));
-    await writeFakeClaude(binDir, 'claude-hang', null);
-    await writeFakeDeepseek(binDir, 'deepseek');
+    const hangBin = await writeFakeClaude(binDir, 'claude-hang', null);
+    const deepseekBin = await writeFakeDeepseek(binDir, 'deepseek');
 
     ingestion = await startLangfuseIngestion();
     process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
@@ -153,7 +163,7 @@ describe('run failure telemetry smoke', () => {
         daemonPublishesVerdict: true,
         representation: 'task_hierarchy',
         agentId: 'claude',
-        config: { agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-auth') } } },
+        config: { agentCliEnv: { claude: { CLAUDE_BIN: authBin } } },
         expectedCode: 'AGENT_AUTH_REQUIRED',
         expectedCodes: ['AGENT_AUTH_REQUIRED', 'AGENT_EXECUTION_FAILED'],
         expectedCategory: 'auth',
@@ -166,7 +176,7 @@ describe('run failure telemetry smoke', () => {
         daemonPublishesVerdict: true,
         representation: 'task_hierarchy',
         agentId: 'claude',
-        config: { agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-rate-limit') } } },
+        config: { agentCliEnv: { claude: { CLAUDE_BIN: rateLimitBin } } },
         expectedCode: 'RATE_LIMITED',
         expectedCategory: 'rate_limit',
         expectedDetail: 'rate_limit_429',
@@ -178,7 +188,7 @@ describe('run failure telemetry smoke', () => {
         daemonPublishesVerdict: true,
         representation: 'task_hierarchy',
         agentId: 'claude',
-        config: { agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-upstream') } } },
+        config: { agentCliEnv: { claude: { CLAUDE_BIN: upstreamBin } } },
         expectedCode: 'UPSTREAM_UNAVAILABLE',
         expectedCategory: 'upstream_unavailable',
         expectedDetail: 'upstream_5xx',
@@ -195,7 +205,7 @@ describe('run failure telemetry smoke', () => {
         // stamps run.failureCategory, so the status carries no daemon verdict.
         daemonPublishesVerdict: false,
         agentId: 'deepseek',
-        config: { agentCliEnv: { deepseek: { DEEPSEEK_BIN: path.join(binDir, 'deepseek') } } },
+        config: { agentCliEnv: { deepseek: { DEEPSEEK_BIN: deepseekBin } } },
         expectedCode: 'AGENT_PROMPT_TOO_LARGE',
         expectedCategory: 'prompt_too_large',
         expectedDetail: 'prompt_too_large',
@@ -208,7 +218,7 @@ describe('run failure telemetry smoke', () => {
         daemonPublishesVerdict: true,
         representation: 'task_hierarchy',
         agentId: 'claude',
-        config: { agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-hang') } } },
+        config: { agentCliEnv: { claude: { CLAUDE_BIN: hangBin } } },
         expectedCode: 'AGENT_EXECUTION_FAILED',
         expectedCategory: 'timeout',
         expectedDetail: 'inactivity_timeout',
@@ -270,7 +280,7 @@ describe('run failure telemetry smoke', () => {
 
       await finalizeAssistantMessage(started.url, run);
       if (item.representation === 'task_hierarchy') {
-        const observed = await ingestion.waitForTaskRunObservation(run.id);
+        const observed = await ingestion.waitForTaskRunObservation(started.url, run.id);
         // Task hierarchy identity: one trace per task execution, one child
         // span per Run inside it.
         expect(observed.trace.body.id, item.id)
@@ -342,50 +352,6 @@ describe('run failure telemetry smoke', () => {
     // the opaque execution_failed bucket. Generous inactivity timeout so the
     // 100ms exit always wins the race (this test is not about timeouts).
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-amr-reclassify-bin-'));
-    await writeFakeClaude(
-      binDir,
-      'amr-balance',
-      '预扣费额度失败, 用户[141283]剩余额度: 💰0.040000, 需要预扣费额度: 💰0.060000 (request id: Babc)',
-    );
-    await writeFakeClaude(binDir, 'amr-ratelimit', '429 您的账户已达到速率限制，请您控制请求频率');
-    await writeFakeClaude(binDir, 'amr-model', 'API Error: 400 model deepseek-v4-pro-202606 not in allowed list');
-    await writeFakeClaude(
-      binDir,
-      'env-node-path',
-      "'node' is not recognized as an internal or external command, operable program or batch file.",
-    );
-    // The agent itself reports a missing vendored sub-binary (real codex shape).
-    await writeFakeClaude(
-      binDir,
-      'env-spawn-enoent',
-      'Error: spawn /opt/homebrew/lib/node_modules/@openai/codex/codex ENOENT',
-    );
-    await writeFakeClaude(
-      binDir,
-      'a-prefill',
-      'MLX prefill memory guard rejected this prompt: Prefill context too large for available memory',
-    );
-    await writeFakeClaude(
-      binDir,
-      'a-thread-start',
-      'Reading prompt from stdin... Error: thread/start: thread/start failed: failed to start session',
-    );
-    await writeFakeClaude(
-      binDir,
-      'a-auth',
-      "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)",
-    );
-    await writeFakeClaude(
-      binDir,
-      'a-lmstudio',
-      "No models loaded. Please load a model in the developer page or use the 'lms load' command.",
-    );
-    await writeFakeClaude(
-      binDir,
-      'a-resume-expired',
-      'no conversation found with session id 1d2c3b4a-0000-0000-0000-000000000000',
-    );
-
     process.env.OD_CHAT_RUN_INACTIVITY_TIMEOUT_MS = '5000';
     delete process.env.POSTHOG_KEY;
     started = await startIsolatedServer();
@@ -395,22 +361,74 @@ describe('run failure telemetry smoke', () => {
     });
 
     const cases = [
-      { bin: 'amr-balance', category: 'insufficient_balance', detail: 'amr_insufficient_balance' },
-      { bin: 'amr-ratelimit', category: 'rate_limit', detail: 'rate_limit_429' },
-      { bin: 'amr-model', category: 'model_unavailable', detail: 'model_not_found' },
-      { bin: 'env-node-path', category: 'process_exit', detail: 'cli_not_installed' },
-      { bin: 'env-spawn-enoent', category: 'process_exit', detail: 'cli_not_installed' },
-      { bin: 'a-prefill', category: 'prompt_too_large', detail: 'prompt_too_large' },
-      { bin: 'a-thread-start', category: 'process_exit', detail: 'agent_protocol_error' },
-      { bin: 'a-auth', category: 'auth', detail: 'auth_required' },
-      { bin: 'a-lmstudio', category: 'model_unavailable', detail: 'local_model_not_loaded' },
-      { bin: 'a-resume-expired', category: 'process_exit', detail: 'session_resume_expired' },
+      {
+        bin: 'amr-balance',
+        stderr: '预扣费额度失败, 用户[141283]剩余额度: 💰0.040000, 需要预扣费额度: 💰0.060000 (request id: Babc)',
+        category: 'insufficient_balance',
+        detail: 'amr_insufficient_balance',
+      },
+      {
+        bin: 'amr-ratelimit',
+        stderr: '429 您的账户已达到速率限制，请您控制请求频率',
+        category: 'rate_limit',
+        detail: 'rate_limit_429',
+      },
+      {
+        bin: 'amr-model',
+        stderr: 'API Error: 400 model deepseek-v4-pro-202606 not in allowed list',
+        category: 'model_unavailable',
+        detail: 'model_not_found',
+      },
+      {
+        bin: 'env-node-path',
+        stderr: "'node' is not recognized as an internal or external command, operable program or batch file.",
+        category: 'process_exit',
+        detail: 'cli_not_installed',
+      },
+      {
+        // The agent reports a missing vendored sub-binary (real codex shape).
+        bin: 'env-spawn-enoent',
+        stderr: 'Error: spawn /opt/homebrew/lib/node_modules/@openai/codex/codex ENOENT',
+        category: 'process_exit',
+        detail: 'cli_not_installed',
+      },
+      {
+        bin: 'a-prefill',
+        stderr: 'MLX prefill memory guard rejected this prompt: Prefill context too large for available memory',
+        category: 'prompt_too_large',
+        detail: 'prompt_too_large',
+      },
+      {
+        bin: 'a-thread-start',
+        stderr: 'Reading prompt from stdin... Error: thread/start: thread/start failed: failed to start session',
+        category: 'process_exit',
+        detail: 'agent_protocol_error',
+      },
+      {
+        bin: 'a-auth',
+        stderr: "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)",
+        category: 'auth',
+        detail: 'auth_required',
+      },
+      {
+        bin: 'a-lmstudio',
+        stderr: "No models loaded. Please load a model in the developer page or use the 'lms load' command.",
+        category: 'model_unavailable',
+        detail: 'local_model_not_loaded',
+      },
+      {
+        bin: 'a-resume-expired',
+        stderr: 'no conversation found with session id 1d2c3b4a-0000-0000-0000-000000000000',
+        category: 'process_exit',
+        detail: 'session_resume_expired',
+      },
     ] as const;
 
     for (const item of cases) {
+      const executable = await writeFakeClaude(binDir, item.bin, item.stderr);
       await putConfig(started.url, {
         agentId: 'claude',
-        agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, item.bin) } },
+        agentCliEnv: { claude: { CLAUDE_BIN: executable } },
       });
       const run = await createAndWaitForRun(started.url, {
         caseId: item.bin,
@@ -482,7 +500,7 @@ describe('run failure telemetry smoke', () => {
 
   it('reports the terminal Langfuse fallback for headerless run requests', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-run-failure-fallback-bin-'));
-    await writeFakeClaude(binDir, 'claude-terminal-failure', 'terminal fallback smoke failure');
+    const terminalBin = await writeFakeClaude(binDir, 'claude-terminal-failure', 'terminal fallback smoke failure');
 
     ingestion = await startLangfuseIngestion();
     process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
@@ -494,7 +512,7 @@ describe('run failure telemetry smoke', () => {
     started = await startIsolatedServer();
     await putConfig(started.url, {
       agentId: 'claude',
-      agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-terminal-failure') } },
+      agentCliEnv: { claude: { CLAUDE_BIN: terminalBin } },
       telemetry: { metrics: true, content: true, artifactManifest: false },
       privacyDecisionAt: Date.now(),
       // Task-hierarchy reporting only exists for an admitted Run.
@@ -512,7 +530,7 @@ describe('run failure telemetry smoke', () => {
       message: 'od-failure-smoke-headerless-terminal-fallback',
     });
 
-    const observed = await ingestion.waitForTaskRunObservation(run.id);
+    const observed = await ingestion.waitForTaskRunObservation(started.url, run.id);
     expect(observed.trace.body.id).toBe(`strategy-task:${observed.taskExecutionId}`);
     expect(observed.trace.body.name).toBe('open-design-strategy-task');
     expect(observed.span.body.id).toBe(`task-run:${observed.taskExecutionId}:${run.id}`);
@@ -521,7 +539,7 @@ describe('run failure telemetry smoke', () => {
 
   it('reports terminal fallback with buffered content when final telemetry never arrives', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-run-failure-buffered-fallback-bin-'));
-    await writeFakeClaude(binDir, 'claude-buffered-fallback', 'buffered fallback smoke failure');
+    const bufferedBin = await writeFakeClaude(binDir, 'claude-buffered-fallback', 'buffered fallback smoke failure');
 
     ingestion = await startLangfuseIngestion();
     process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
@@ -533,7 +551,7 @@ describe('run failure telemetry smoke', () => {
     started = await startIsolatedServer();
     await putConfig(started.url, {
       agentId: 'claude',
-      agentCliEnv: { claude: { CLAUDE_BIN: path.join(binDir, 'claude-buffered-fallback') } },
+      agentCliEnv: { claude: { CLAUDE_BIN: bufferedBin } },
       telemetry: { metrics: true, content: true, artifactManifest: false },
       privacyDecisionAt: Date.now(),
       // Task-hierarchy reporting only exists for an admitted Run.
@@ -555,7 +573,7 @@ describe('run failure telemetry smoke', () => {
       content: bufferedContent,
       producedFiles: [{ name: 'buffered-fallback.html', kind: 'html', size: 42 }],
     });
-    const observed = await ingestion.waitForTaskRunObservation(run.id);
+    const observed = await ingestion.waitForTaskRunObservation(started.url, run.id);
     expect(observed.span.body.output).toBe(bufferedContent);
   }, 60_000);
 });
@@ -583,7 +601,7 @@ async function removeDataDir(root: string): Promise<void> {
     }
   };
   restore(root);
-  await rm(root, { recursive: true, force: true }).catch(() => {});
+  await rm(root, { recursive: true, force: true });
 }
 
 function snapshotEnv(): Record<string, string | undefined> {
@@ -641,12 +659,12 @@ const FAKE_CLAUDE_HELP = `Usage: claude -p ${
   Object.keys(claudeAgentDef.capabilityFlags).map((flag) => `[${flag}]`).join(' ')
 }`;
 
-async function writeFakeClaude(dir: string, name: string, stderr: string | null): Promise<void> {
+async function writeFakeClaude(dir: string, name: string, stderr: string | null): Promise<string> {
   const bin = path.join(dir, name);
   const body = stderr === null
-    ? `setInterval(() => {}, 1000);\n`
+    ? holdTestAgent
     : `process.stderr.write(${JSON.stringify(`${stderr}\n`)});\nsetTimeout(() => process.exit(1), 100);\n`;
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('claude-code 1.0.0-smoke');
   process.exit(0);
@@ -655,26 +673,27 @@ if (process.argv.includes('--help')) {
   console.log(${JSON.stringify(FAKE_CLAUDE_HELP)});
   process.exit(0);
 }
-${body}`, 'utf8');
-  await chmod(bin, 0o755);
+// Startup probes must finish even when the actual chat command hangs.
+if (process.argv[2] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+if (process.argv.includes('--thinking-display')) { console.error('unknown option --thinking-display'); process.exit(1); }
+${body}`);
 }
 
-async function writeFakeDeepseek(dir: string, name: string): Promise<void> {
+async function writeFakeDeepseek(dir: string, name: string): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('deepseek 0.0.0-smoke');
   process.exit(0);
 }
 console.log('DeepSeek fake should not be spawned for prompt-too-large smoke.');
 process.exit(0);
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
 }
 
 async function writeFakeAntigravity(dir: string): Promise<void> {
   const bin = path.join(dir, 'agy');
-  await writeFile(bin, `#!/usr/bin/env node
+  await writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('agy 1.107.0-smoke');
   process.exit(0);
@@ -691,8 +710,7 @@ process.stdin.on('end', () => {
   process.stderr.write('[code=model_limit_exceeded] model usage limit exceeded\\n');
   process.exit(1);
 });
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
 }
 
 async function startLangfuseIngestion(): Promise<{
@@ -700,7 +718,7 @@ async function startLangfuseIngestion(): Promise<{
   batches: Array<{ batch: IngestionEvent[] }>;
   traces: IngestionEvent[];
   close: () => Promise<void>;
-  waitForTaskRunObservation: (runId: string) => Promise<TaskRunObservation>;
+  waitForTaskRunObservation: (url: string, runId: string) => Promise<TaskRunObservation>;
   waitForSingleRunTrace: (runId: string) => Promise<IngestionEvent>;
 }> {
   const batches: Array<{ batch: IngestionEvent[] }> = [];
@@ -765,15 +783,21 @@ async function startLangfuseIngestion(): Promise<{
       return traces();
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-    waitForTaskRunObservation: async (runId: string) => {
+    waitForTaskRunObservation: async (url: string, runId: string) => {
       const started = Date.now();
+      let delivery: TaskTelemetryStatus | undefined;
       while (Date.now() - started < 3000) {
         const found = findTaskRunObservation(runId);
-        if (found) return found;
+        if (found) {
+          // The HTTP request arrives before the daemon records the response.
+          // Wait for that write before closing either SQLite connection.
+          delivery = (await readRunStatus(url, runId)).taskTelemetry;
+          if (delivery?.status === 'accepted') return found;
+        }
         await delay(50);
       }
       throw new Error(
-        `timed out waiting for the task observation owning run ${runId}; `
+        `timed out waiting for the task observation owning run ${runId} (delivery: ${delivery?.status ?? 'unknown'}); `
         + `ingestion received ${describeReceived()}`,
       );
     },
@@ -855,12 +879,16 @@ async function startAndWaitForRun(url: string, project: SmokeProject, input: {
   return await waitForRun(url, runBody.runId);
 }
 
+async function readRunStatus(url: string, runId: string): Promise<RunStatus> {
+  const response = await fetch(`${url}/api/runs/${encodeURIComponent(runId)}`);
+  expect(response.status).toBe(200);
+  return await response.json() as RunStatus;
+}
+
 async function waitForRun(url: string, runId: string): Promise<RunStatus> {
   const started = Date.now();
   while (Date.now() - started < 10_000) {
-    const response = await fetch(`${url}/api/runs/${encodeURIComponent(runId)}`);
-    expect(response.status).toBe(200);
-    const run = await response.json() as RunStatus;
+    const run = await readRunStatus(url, runId);
     if (run.status === 'failed' || run.status === 'succeeded' || run.status === 'canceled') {
       return run;
     }

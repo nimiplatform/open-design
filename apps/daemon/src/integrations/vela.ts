@@ -1,10 +1,15 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { createCommandInvocation } from '@open-design/platform';
+import {
+  captureProcessSnapshot,
+  collectProcessTreePids,
+  createCommandInvocation,
+  stopProcesses,
+} from '@open-design/platform';
 import type {
   AmrAuthErrorKind,
   AmrAuthNetworkPath,
@@ -1145,6 +1150,27 @@ function isChildRunning(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null;
 }
 
+// Killing the Windows shim alone leaves a live CLI that could still persist
+// credentials. Keep the shim supervised until the whole login has stopped.
+function cancelWindowsLogin(pid: number, child: ChildProcess): void {
+  execFile(
+    path.join(process.env.SystemRoot!, 'System32', 'taskkill.exe'),
+    ['/PID', String(pid), '/T', '/F'],
+    { windowsHide: true, timeout: LOGIN_CANCEL_KILL_GRACE_MS },
+    (error) => {
+      if (!error || !isChildRunning(child)) return;
+      void captureProcessSnapshot({ timeoutMs: LOGIN_CANCEL_KILL_GRACE_MS }).then(async (snapshot) => {
+        if (!isChildRunning(child) || activeLoginProcs.get(pid) !== child) return;
+        const result = await stopProcesses(collectProcessTreePids(snapshot, [pid]), {
+          termGraceMs: LOGIN_CANCEL_KILL_GRACE_MS,
+          killGraceMs: LOGIN_CANCEL_KILL_GRACE_MS,
+        });
+        if (result.remainingPids.length) console.warn('[vela] login cancellation incomplete');
+      }).catch(() => console.warn('[vela] login cancellation could not be confirmed'));
+    },
+  );
+}
+
 function hasRunningVelaLoginChild(): boolean {
   for (const [pid, child] of activeLoginProcs) {
     if (isChildRunning(child)) return true;
@@ -1211,6 +1237,11 @@ export function cancelVelaLogin(
       continue;
     }
     try {
+      if (process.platform === 'win32' && path.basename(child.spawnfile).toLowerCase() === 'cmd.exe') {
+        cancelWindowsLogin(pid, child);
+        pids.push(pid);
+        continue;
+      }
       child.kill('SIGTERM');
     } catch {
       activeLoginProcs.delete(pid);

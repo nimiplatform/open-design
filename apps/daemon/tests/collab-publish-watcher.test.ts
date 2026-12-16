@@ -7,13 +7,20 @@ describe('collab publish watcher', () => {
     const notifyChanged = vi.fn();
     const unsubscribe = vi.fn();
     const handlers: Array<() => void> = [];
+    let finishScan!: () => void;
+    const ready = new Promise<void>((resolve) => { finishScan = resolve; });
     const watcher = createCollabPublishWatcher({
       notifyChanged, publishInitialContent: false, listProjectIds: () => ['p1'],
       shouldPublish: async () => true,
-      subscribeFiles: (_id, handler) => { handlers.push(handler); return { unsubscribe }; },
+      subscribeFiles: (_id, handler) => { handlers.push(handler); return { unsubscribe, ready }; },
     });
     await watcher.reconcile();
-    await watcher.refresh('p1');
+    const completed = vi.fn();
+    const refreshed = watcher.refresh('p1').then(completed);
+    await vi.waitFor(() => expect(handlers).toHaveLength(2));
+    expect(completed).not.toHaveBeenCalled();
+    finishScan();
+    await refreshed;
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(handlers).toHaveLength(2);
     expect(notifyChanged).not.toHaveBeenCalled();

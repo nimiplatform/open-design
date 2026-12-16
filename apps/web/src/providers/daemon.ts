@@ -1105,6 +1105,7 @@ export async function streamViaDaemon({
 
     if (!createResp.ok) {
       const text = await createResp.text().catch(() => '');
+      if (cancelSignal?.aborted) return;
       emitRunStatus('failed');
       handlers.onError(daemonCreateRunError(createResp, text));
       return;
@@ -1113,6 +1114,13 @@ export async function streamViaDaemon({
     const created = (await createResp.json()) as ChatRunCreateResponse;
     const runId = created.runId;
     if (created.userSubmission) onUserSubmissionAccepted?.(created.userSubmission);
+    // Explicit Stop already finalized this message. A late POST response
+    // must cancel its run without taking over the next turn's UI or trace.
+    // A view-only abort still needs the run id for reattachment.
+    if (cancelSignal?.aborted) {
+      requestRunCancellation(runId, workspaceContext, onCancelOrigin);
+      return;
+    }
     if (created.strategyTask) onRunCreated?.(runId, created.strategyTask);
     else onRunCreated?.(runId);
     // Start the stuck-run watchdog. trackRunProgress is called inside the
@@ -1156,7 +1164,7 @@ export async function streamViaDaemon({
       onStrategyTaskSettled,
     });
   } catch (err) {
-    if ((err as Error).name === 'AbortError') return;
+    if ((err as Error).name === 'AbortError' || cancelSignal?.aborted) return;
     emitRunStatus('failed');
     handlers.onError(err instanceof Error ? err : new Error(String(err)));
   }
@@ -1775,6 +1783,29 @@ interface DaemonPhysicalRunResult {
   strategyTask?: StrategyTaskProjectionV2;
 }
 
+function requestRunCancellation(
+  runId: string,
+  workspaceContext?: WorkspaceCollabContext | null,
+  onCancelOrigin?: (origin: RunCancelOrigin) => void,
+): void {
+  void fetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST',
+    ...(workspaceContext
+      ? { headers: workspaceProjectHeaders(workspaceContext) }
+      : {}),
+  })
+    .then(async (resp) => {
+      // 读应答而不是「我发了这个请求所以一定是用户按的」:这一层不替服务端
+      // 下结论。服务端说不出来(旧 daemon、失败、非 200)就什么都不报,
+      // 那一行于是不画 —— 宁可少说一句,不可谎报。
+      if (!resp.ok) return;
+      const body = (await resp.json()) as { run?: { cancelOrigin?: unknown } };
+      const origin = body?.run?.cancelOrigin;
+      if (isRunCancelOrigin(origin)) onCancelOrigin?.(origin);
+    })
+    .catch(() => {});
+}
+
 async function consumeDaemonRun(options: DaemonReattachOptions): Promise<void> {
   let runId = options.runId;
   let initialLastEventId = options.initialLastEventId;
@@ -1803,6 +1834,10 @@ async function consumeDaemonRun(options: DaemonReattachOptions): Promise<void> {
     });
     if (!result?.nextRunId) return;
     runId = result.nextRunId;
+    if (options.cancelSignal?.aborted) {
+      requestRunCancellation(runId, options.workspaceContext, options.onCancelOrigin);
+      return;
+    }
     initialLastEventId = null;
     trackRunStart(runId, {
       agent_id: options.agentId,
@@ -1903,22 +1938,7 @@ async function consumeDaemonPhysicalRun({
   const cancelRun = () => {
     if (canceled) return;
     canceled = true;
-    void fetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: 'POST',
-      ...(workspaceContext
-        ? { headers: workspaceProjectHeaders(workspaceContext) }
-        : {}),
-    })
-      .then(async (resp) => {
-        // 读应答而不是「我发了这个请求所以一定是用户按的」:这一层不替服务端
-        // 下结论。服务端说不出来(旧 daemon、失败、非 200)就什么都不报,
-        // 那一行于是不画 —— 宁可少说一句,不可谎报。
-        if (!resp.ok) return;
-        const body = (await resp.json()) as { run?: { cancelOrigin?: unknown } };
-        const origin = body?.run?.cancelOrigin;
-        if (isRunCancelOrigin(origin)) onCancelOrigin?.(origin);
-      })
-      .catch(() => {});
+    requestRunCancellation(runId, workspaceContext, onCancelOrigin);
   };
 
   /**

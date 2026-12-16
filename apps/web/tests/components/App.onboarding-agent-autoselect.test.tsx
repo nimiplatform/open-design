@@ -206,41 +206,33 @@ describe('App first-run agent auto-select', () => {
     });
   });
 
-  it('does not auto-pick a default agent while first-run onboarding is in progress', async () => {
+  it.each([false, true])('keeps Nimi selected when onboardingCompleted is %s and only a CLI is detected', async (onboardingCompleted) => {
     const { syncConfigToDaemon } = await import('../../src/state/config');
-    const mockedSync = vi.mocked(syncConfigToDaemon);
     mockedLoadConfig.mockReturnValue(firstRunConfig());
-    // Daemon has nothing persisted yet (fresh install): no agentId, onboarding
-    // not completed.
-    mockedFetchDaemonConfig.mockResolvedValue({});
-
+    mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted });
     render(<App />);
 
-    // Once the daemon config + the (Claude-only, AMR-still-detecting) agent
-    // list have both landed, the App-level auto-select effect is eligible to
-    // run. During first-run onboarding it must stay its hand — the onboarding
-    // flow owns the first agent pick (AMR is the recommended default) — so the
-    // agent slot stays empty rather than snapping to Claude and racing the
-    // onboarding's own AMR selection.
-    await waitFor(() => {
-      expect(screen.getByTestId('onboarding-completed').textContent).toBe('false');
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.getByTestId('agent-id').textContent).toBe('none');
-    // And it must not have persisted a Claude default to the daemon, which is
-    // what later clobbers the user's AMR pick on the next launch.
-    const wroteClaude = mockedSync.mock.calls.some(
-      ([cfg]) => (cfg as AppConfig | undefined)?.agentId === 'claude',
-    );
-    expect(wroteClaude).toBe(false);
+    await waitFor(() => expect(screen.getByTestId('agent-id').textContent).toBe('nimi'));
+    expect(screen.getByTestId('onboarding-completed').textContent).toBe(String(onboardingCompleted));
+    expect(vi.mocked(syncConfigToDaemon).mock.calls.some(([cfg]) => cfg.agentId === 'claude')).toBe(false);
   });
 
-  it('auto-picks the first available agent once onboarding is complete', async () => {
+  it('leaves an empty first-run slot alone when no daemon preferences have arrived', async () => {
+    const { syncConfigToDaemon } = await import('../../src/state/config');
+    mockedLoadConfig.mockReturnValue(firstRunConfig());
+    mockedFetchDaemonConfig.mockResolvedValue(null);
+    render(<App />);
+    await waitFor(() => expect(syncConfigToDaemon).toHaveBeenCalled());
+    expect(screen.getByTestId('agent-id').textContent).toBe('none');
+    expect(vi.mocked(syncConfigToDaemon).mock.calls.some(([cfg]) => cfg.agentId === 'claude')).toBe(false);
+  });
+
+  it('auto-picks the first available agent once onboarding is complete without a persisted agent', async () => {
     mockedLoadConfig.mockReturnValue({
       ...firstRunConfig(),
       onboardingCompleted: true,
     });
-    mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true });
+    mockedFetchDaemonConfig.mockResolvedValue(null);
 
     render(<App />);
 

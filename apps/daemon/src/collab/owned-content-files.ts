@@ -4,6 +4,7 @@ import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promis
 import path from 'node:path';
 import { ensureCurrentProjectFileVersion } from '../project-file-versions.js';
 import { isSafeId } from '../projects.js';
+import { pauseProjectWatch } from '../project-watchers.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import {
   isExcludedProjectContentEntry,
@@ -121,6 +122,7 @@ export async function applyOwnedProjectContent(options: ApplyOwnedContentOptions
   let movedLive = false;
   let promoted = false;
   let committed = false;
+  let resumeWatch: (() => Promise<void>) | undefined;
   try {
     const principal = {
       teamId: scope.resourceTeamId, memberId: scope.ownerMemberId,
@@ -158,6 +160,7 @@ export async function applyOwnedProjectContent(options: ApplyOwnedContentOptions
       await captureHtml(options.projectsRoot, scope, live);
       await preserveLocalEntries(live, stage);
     }
+    resumeWatch = await pauseProjectWatch(live);
     // Authority may be revoked while native Vela is downloading.
     await options.authorize();
     if (options.isBusy()) throw Object.assign(new Error('project is busy'), { code: 'PROJECT_BUSY' });
@@ -179,5 +182,6 @@ export async function applyOwnedProjectContent(options: ApplyOwnedContentOptions
     throw error;
   } finally {
     await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+    await resumeWatch?.();
   }
 }

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -92,7 +92,11 @@ async function scenario(mode: 'abnormal' | 'cancel' | 'normal', refuse = false, 
   Object.assign(run, { acpSession: session });
   // This is the production attach order: session installs its proof listener,
   // then owner binds close, then the ordinary run finalizer may abort it.
-  owner.bind(child, session, invocation, result => { reports.push(result); reportComplete(); });
+  // Hold the existing evidence barrier so the archive acknowledgement is
+  // still pending when shutdownActive returns. Windows also takes process
+  // snapshots during shutdown and can otherwise exhaust the helper deadline.
+  const shutdownEvidence = control === 'shutdown' ? deferred() : undefined;
+  owner.bind(child, session, invocation, result => { reports.push(result); reportComplete(); }, shutdownEvidence?.promise);
   owner.bind(child, session, invocation, () => { throw new Error('Duplicate binding must never report'); });
   invocation.args[0] = path.join(root, 'later-config-command.ts');
   invocation.env.CASE_MARKER = 'later-config-marker';
@@ -119,12 +123,13 @@ async function scenario(mode: 'abnormal' | 'cancel' | 'normal', refuse = false, 
     }
     if (control === 'shutdown') {
       await runs.shutdownActive({ graceMs: 10 });
+      shutdownEvidence!.resolve();
       let drained = false;
       const drain = owner.drain(3000).then(result => { drained = true; return result; });
       await vi.waitFor(async () => {
         const requests = (await readFile(transcript, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Frame);
         expect(requests.some(frame => frame.pid !== child.pid && frame.method === 'thread/archive')).toBe(true);
-      });
+      }, { timeout: 1500 });
       expect(drained).toBe(false);
       expect(run.status).toBe('canceled');
       expect(run.cancelOrigin).toBe('daemon_shutdown');
@@ -146,7 +151,9 @@ async function scenario(mode: 'abnormal' | 'cancel' | 'normal', refuse = false, 
       expect(cleanup).toEqual([]);
       expect(frames.filter(frame => frame.method === 'thread/archive')).toHaveLength(1);
     } else {
-      expect(cleanup.map(frame => frame.method)).toEqual(['initialize', 'initialized', 'thread/archive']);
+      expect(cleanup.map(frame => frame.method), JSON.stringify(reports[0])).toEqual([
+        'initialize', 'initialized', 'thread/archive',
+      ]);
       expect(reports).toHaveLength(1);
       expect(reports[0]?.status).toBe(refuse ? 'failed' : 'archived');
       expect(cleanup.at(-1)?.params).toEqual({ threadId: 'owned-close-thread' });
@@ -161,6 +168,7 @@ async function scenario(mode: 'abnormal' | 'cancel' | 'normal', refuse = false, 
   } finally {
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await closed; }
     try {
+      shutdownEvidence?.resolve();
       if (control === 'shutdown') await writeFile(path.join(root, 'release-archive'), 'final cleanup release');
       const remainder = await owner.drain(3000);
       // The source is closed above. If a deliberately withdrawn drain returns
@@ -188,7 +196,10 @@ function deferred() {
 
 async function collectorScenario(mode: 'abnormal' | 'normal') {
   const root = await mkdtemp(path.join(tmpdir(), 'codex-close-owner-evidence-'));
-  const active = path.join(root, 'sessions', '2026', '08', '14');
+  const sessions = path.join(root, 'sessions');
+  const year = path.join(sessions, '2026');
+  const month = path.join(year, '08');
+  const active = path.join(month, '14');
   const archived = path.join(root, 'archived_sessions');
   const parentId = '10000000-0000-4000-8000-000000000001';
   const childId = '20000000-0000-4000-8000-000000000002';
@@ -214,6 +225,12 @@ async function collectorScenario(mode: 'abnormal' | 'normal') {
     ] },
   ];
   for (const log of logs) await writeFile(log.file, log.lines.map(line => JSON.stringify(line)).join('\n') + '\n', { mode: 0o600 });
+  if (process.platform === 'win32') {
+    // Windows exposes the read-only attribute through the mode bits checked by the collector.
+    for (const target of [sessions, year, month, active, archived, parentPath, childPath]) {
+      await chmod(target, 0o500);
+    }
+  }
   const script = path.join(root, 'fixture.ts');
   const transcript = path.join(root, 'frames.jsonl');
   await writeFile(script, fixture);
@@ -244,7 +261,7 @@ async function collectorScenario(mode: 'abnormal' | 'normal') {
     const evidence = await collection;
     await closed;
     await owner.drain(3000);
-    expect(evidence.availability).toBe('complete');
+    expect(evidence.availability, JSON.stringify(evidence.diagnostics)).toBe('complete');
     expect(evidence.knownChildCount).toBe(1);
     expect(evidence.observations.filter(observation => observation.kind === 'child_agent' && observation.status === 'completed')).toHaveLength(1);
     expect(reports).toHaveLength(mode === 'normal' ? 0 : 1);

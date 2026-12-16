@@ -1,10 +1,13 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createCodexAppServerNormalizer } from '../src/agent-protocol/codex-app-server/normalize.js';
 
+const workspace = path.resolve('/w');
+const page = path.join(workspace, 'page.html');
 const change = (path: string, type = 'add', diff = 'hello\n') => ({ path, kind: { type }, diff });
 function harness() {
   const events: Record<string, any>[] = [];
-  const normalizer = createCodexAppServerNormalizer(event => events.push(event), () => 1000, '/w');
+  const normalizer = createCodexAppServerNormalizer(event => events.push(event), () => 1000, workspace);
   const patch = (changes: unknown, itemId = 'patch-1') => normalizer.handleNotification('item/fileChange/patchUpdated', { itemId, changes });
   const item = (method: string, changes: unknown, status = 'completed') => normalizer.handleNotification(method, { item: { id: 'patch-1', type: 'fileChange', changes, status } });
   return { events, normalizer, patch, item };
@@ -15,15 +18,15 @@ describe('official Codex patch generation events', () => {
     const { events, patch, item } = harness();
     patch([change('./page.html')]);
     const preview = events[0];
-    item('item/completed', [change('/w/page.html')]);
-    expect(preview?.input.file_path).toBe('/w/page.html');
+    item('item/completed', [change(page)]);
+    expect(preview?.input.file_path).toBe(page);
     expect(events.find(e => e.type === 'tool_use')?.id).toBe(preview?.id);
     expect(events.find(e => e.type === 'tool_result')?.toolUseId).toBe(preview?.id);
   });
   it('shows a real file target before item/started and keeps patch text out of events', () => {
     const { events, patch } = harness();
-    patch([change('/w/page.html', 'add', 'x'.repeat(100_000))]);
-    expect(events).toEqual([expect.objectContaining({ type: 'tool_in_flight', name: 'Write', input: { file_path: '/w/page.html' }, startedAt: 1000 })]);
+    patch([change(page, 'add', 'x'.repeat(100_000))]);
+    expect(events).toEqual([expect.objectContaining({ type: 'tool_in_flight', name: 'Write', input: { file_path: page }, startedAt: 1000 })]);
     expect(JSON.stringify(events).length).toBeLessThan(500);
   });
 
@@ -37,10 +40,14 @@ describe('official Codex patch generation events', () => {
 
   it('keeps file identities when later snapshots and the final item reorder files', () => {
     const { events, patch, item } = harness();
-    patch([change('/w/z.html')]);
-    patch([change('/w/a.css', 'update'), change('/w/z.html')]);
+    const html = path.join(workspace, 'z.html');
+    const css = path.join(workspace, 'a.css');
+    patch([change(html)]);
+    patch([change(css, 'update'), change(html)]);
     const early = events.slice();
-    const final = [change('/w/a.css', 'update', '@@ -1 +1 @@\n-old\n+new\n'), change('/w/z.html')];
+    expect(early.map(e => e.input.file_path)).toEqual([html, css]);
+    expect(new Set(early.map(e => e.id)).size).toBe(2);
+    const final = [change(css, 'update', '@@ -1 +1 @@\n-old\n+new\n'), change(html)];
     item('item/started', final, 'inProgress');
     expect(events.filter(e => e.type === 'tool_use')).toHaveLength(0);
     item('item/completed', final);

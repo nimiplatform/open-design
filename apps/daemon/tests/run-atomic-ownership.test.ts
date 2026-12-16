@@ -5,7 +5,9 @@
 
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -24,7 +26,7 @@ describe('run creation atomic assistant-message ownership (#6418)', () => {
       await new Promise<void>((resolve) => started?.server.close(() => resolve()));
     }
     started = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
+    if (binDir) await removeFakeAgent(binDir);
     binDir = null;
   });
 
@@ -39,7 +41,7 @@ describe('run creation atomic assistant-message ownership (#6418)', () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-atomic-bin-'));
     const bin = path.join(binDir, 'claude');
     const invocationPath = path.join(binDir, 'invocations.jsonl');
-    await writeFile(
+    const executable = await writeNodeAgent(
       bin,
       `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -47,11 +49,9 @@ const invocationPath = ${JSON.stringify(invocationPath)};
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0'); process.exit(0); }
 if (process.argv.includes('--help')) { console.log('Usage: claude -p'); process.exit(0); }
 fs.appendFileSync(invocationPath, 'x\\n');
-setInterval(() => {}, 1000);
+${holdTestAgent}
 `,
-      'utf8',
     );
-    await chmod(bin, 0o755);
 
     started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
     const response = await fetch(`${started.url}/api/app-config`, {
@@ -59,7 +59,7 @@ setInterval(() => {}, 1000);
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         agentId: 'claude',
-        agentCliEnv: { claude: { CLAUDE_BIN: bin } },
+        agentCliEnv: { claude: { CLAUDE_BIN: executable } },
         telemetry: { metrics: false, content: false, artifactManifest: false },
         privacyDecisionAt: Date.now(),
       }),

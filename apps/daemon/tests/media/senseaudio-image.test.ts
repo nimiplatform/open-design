@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../../src/media/index.js';
+import { setupMediaAdapter } from './adapter-fixture.js';
 
 const TEST_SENSEAUDIO_BASE_URL = 'https://senseaudio-gateway.example.test';
 const TEST_IMAGE_URL = 'https://93.184.216.34/generated/abc.png';
@@ -23,39 +24,28 @@ function buildImageFetchResponse(bytes: Buffer) {
   });
 }
 
-describe('senseaudio image generation', () => {
+describe('SenseAudio image adapter', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-senseaudio-image-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    delete process.env.OD_SENSEAUDIO_API_KEY;
-    delete process.env.SENSEAUDIO_API_KEY;
+    vi.stubEnv('OD_SENSEAUDIO_API_KEY', undefined);
+    vi.stubEnv('SENSEAUDIO_API_KEY', undefined);
+    return setupMediaAdapter(projectRoot, [
+      {
+        surface: 'image',
+        provider: 'senseaudio',
+        ids: ['senseaudio-image-2.0-260319', 'senseaudio-image-1.0-260319', 'doubao-seedream-5-0-260128'],
+      },
+    ]);
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    delete process.env.OD_SENSEAUDIO_API_KEY;
-    delete process.env.SENSEAUDIO_API_KEY;
     await rm(root, { recursive: true, force: true });
   });
 

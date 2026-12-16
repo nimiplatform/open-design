@@ -5,7 +5,8 @@
 // import binds the resource, scoped catalogs cannot leak it, foreign mutations
 // are denied, and team share/unshare stays pinned to the owning workspace.
 
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 
@@ -157,8 +158,7 @@ process.exit(1);
 `,
     'utf8',
   );
-  await chmod(path, 0o755);
-  return path;
+  return makeNodeFixtureExecutable(path);
 }
 
 async function responseStatus(

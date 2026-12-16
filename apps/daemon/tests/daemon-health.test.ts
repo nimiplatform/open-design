@@ -332,7 +332,13 @@ it.each(['zero', 'nonzero', 'kill'])('classifies real daemon health child termin
     ${mode === 'kill' ? "process.kill(process.pid, 'SIGKILL')" : `process.exit(${mode === 'zero' ? 0 : 1})`};
   `], { timeout: 10_000 });
   expect(result.error).toBeUndefined();
-  expect(mode === 'kill' ? result.signal : result.status).toBe(mode === 'kill' ? 'SIGKILL' : mode === 'zero' ? 0 : 1);
+  if (mode === 'kill') {
+    // Windows reports TerminateProcess as a nonzero exit without a signal.
+    if (process.platform === 'win32') expect(result).toMatchObject({ status: 1, signal: null });
+    else expect(result.signal).toBe('SIGKILL');
+  } else {
+    expect(result.status).toBe(mode === 'zero' ? 0 : 1);
+  }
   const next = createDaemonHealth({ dataRoot: root, instrumentProcess: false, readHeap: () => heap(10), isProcessAlive: () => false });
   const { sink, events } = collect(); next.attachSink(sink); await settle();
   expect(events[0]).toMatchObject({ eventName: mode === 'zero' ? 'daemon_health_summary' : 'daemon_unclean_exit', properties: {

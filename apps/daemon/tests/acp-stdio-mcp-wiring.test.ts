@@ -14,13 +14,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startServer } from '../src/server.js';
 
-const FIXTURE = fileURLToPath(
-  new URL('./fixtures/fake-kimi-acp-cli.mjs', import.meta.url),
-);
+const FIXTURE = new URL('./fixtures/fake-kimi-acp-cli.mjs', import.meta.url).href;
 
 interface SessionNewParams {
   cwd?: string;
@@ -49,8 +47,7 @@ async function withFakeKimi<T>(
   };
   try {
     const bin = join(dir, options.binName ?? 'kimi');
-    await fsp.writeFile(bin, `#!/usr/bin/env node\nimport(${JSON.stringify(FIXTURE)});\n`);
-    await fsp.chmod(bin, 0o755);
+    await writeNodeAgent(bin, `#!/usr/bin/env node\nimport(${JSON.stringify(FIXTURE)});\n`);
     process.env.PATH = `${dir}${delimiter}${saved.PATH ?? ''}`;
     process.env.FAKE_KIMI_VERSION = options.version;
     if (options.acpVersion === undefined) delete process.env.FAKE_KIMI_ACP_VERSION;

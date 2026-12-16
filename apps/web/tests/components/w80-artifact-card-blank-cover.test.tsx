@@ -32,6 +32,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ArtifactCards } from '../../src/components/FileOpsSummary';
+import { previewResponse } from '../helpers/project-preview';
 import { HtmlProjectCoverFrame } from '../../src/components/project-cover';
 import { CollabProvider } from '../../src/collab/collab-context';
 import { workspaceContextFixture } from '../helpers/workspace-context';
@@ -48,9 +49,9 @@ const COVER = '/api/projects/p1/chat-artifact-snapshots/snap-html-1/thumbnail';
  */
 function stubHeadProbe(): { headProbes: () => number } {
   const seen: RequestInit[] = [];
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     seen.push(init ?? {});
-    return new Response('', { status: 200 });
+    return previewResponse(input) ?? new Response('', { status: 200 });
   });
   return { headProbes: () => seen.filter((init) => init.method === 'HEAD').length };
 }
@@ -251,7 +252,8 @@ describe('反向对照 · 产品行为原样', () => {
       return found!;
     });
     // 降级读的是工作区**最新**那一份。
-    expect(frame.getAttribute('src')).toBe(raw('landing.html'));
+    const preview = new URL(`/api/projects/${PROJECT_ID}/preview/scope-live/landing.html`, window.location.origin);
+    await waitFor(() => expect(frame.src).toBe(preview.href));
     // 不是文档卡那种「图标 + 文件名」的兜底。
     expect(card.querySelector('.artifact-card-doc')).toBeNull();
     // 一个字的失败文案都不许有。

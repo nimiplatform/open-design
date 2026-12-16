@@ -220,11 +220,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await close(daemon);
   await close(upstream);
-  try {
-    fs.chmodSync(path.join(dataDir, 'touchpoint-content-cache'), 0o700);
-  } catch {
-    /* absent or already writable */
-  }
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -413,8 +408,8 @@ describe('daemon touchpoint content assembly', () => {
 
   it('refuses before upstream dispatch when the authority root cannot be written', async () => {
     const root = path.join(dataDir, 'touchpoint-content-cache');
-    fs.mkdirSync(root, { recursive: true });
-    fs.chmodSync(root, 0o500);
+    // A file prevents creating a scope on every platform, including Windows.
+    fs.writeFileSync(root, 'blocked');
     try {
       const first = await decide();
       const second = await decide();
@@ -425,7 +420,7 @@ describe('daemon touchpoint content assembly', () => {
       expect(calls).toHaveLength(0);
       expect(upstreamBytes).toHaveLength(0);
     } finally {
-      fs.chmodSync(root, 0o700);
+      fs.unlinkSync(root);
     }
     const recovered = await decide();
     expect(recovered.status).toBe(200);
@@ -449,7 +444,16 @@ describe('daemon touchpoint content assembly', () => {
         fs.mkdirSync(contentDirectory);
       }
       const blocked = path.join(scope, failedDirectory);
-      fs.chmodSync(blocked, 0o500);
+      // Windows directory mode bits cannot deny writes. Keep the real journal writable.
+      const writeFile = fs.writeFileSync;
+      let denied = false;
+      const fault = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, ...args) => {
+        if (path.dirname(String(file)) === blocked) {
+          denied = true;
+          throw Object.assign(new Error('content directory is read-only'), { code: 'EACCES' });
+        }
+        return writeFile(file, ...args);
+      });
       calls = [];
       upstreamBytes = [];
       const admitted: Array<{ generation: string; pending: string[] }> = [];
@@ -474,9 +478,10 @@ describe('daemon touchpoint content assembly', () => {
           expect(admission.generation).toBe(generation);
           expect(admission.pending.length).toBeGreaterThan(0);
         }
+        expect(denied).toBe(true);
         expect(fs.readdirSync(blocked)).toHaveLength(0);
       } finally {
-        fs.chmodSync(blocked, 0o700);
+        fault.mockRestore();
       }
     },
   );

@@ -55,6 +55,7 @@ import {
   createConversation,
   listConversations,
   listMessages,
+  saveMessage,
   loadTabs,
   persistTabsToDaemonNow,
   ProjectConversationsHttpError,
@@ -916,6 +917,7 @@ describe('a Home auto-send identifies its caller before the project scope resolv
       await act(async () => {
         authorityReload.resolve(live.map((message) => message.id === assistant.id ? {
           ...message, content: full, events: [{ kind: 'text', text: full }],
+          feedback: { rating: 'positive', createdAt: 42 },
         } : message));
         await pendingTranscript;
         if (settlement === 'same-batch terminal') {
@@ -946,6 +948,12 @@ describe('a Home auto-send identifies its caller before the project scope resolv
       const text = actual.events?.filter((event) => event.kind === 'text')
         .map((event) => event.text).join('');
       expect(text).toBe(full);
+      expect(actual.feedback).toEqual({ rating: 'positive', createdAt: 42 });
+      if (settlement === 'same-batch terminal') {
+        const writes = vi.mocked(saveMessage).mock.calls.filter((call) =>
+          call[2].id === assistant.id && call[3]?.telemetryFinalized);
+        expect(writes.at(-1)?.[2].feedback).toEqual(actual.feedback);
+      }
     } finally {
       activeStream.resolve();
       await act(async () => { await activeStream.promise; });
@@ -1857,6 +1865,11 @@ describe('a Home auto-send observes a project billing scope that settles after m
       );
     });
 
+    // The event source can subscribe before the conversation's initial read.
+    // Exercise a ready notification for the mounted conversation.
+    await waitFor(() => expect(mockedFetchPreviewComments).toHaveBeenCalledWith(
+      PROJECT_ID, `conv-${PROJECT_ID}`, CALLER_CONTEXT,
+    ));
     const options = mockedUseProjectFileEvents.mock.calls.at(-1)?.[3];
     mockedFetchProjectFiles.mockClear();
     mockedFetchPreviewComments.mockClear();

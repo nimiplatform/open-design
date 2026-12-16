@@ -24,11 +24,13 @@ describe('project design-system copy route', () => {
   afterEach(async () => {
     await stopServer();
     register.clear();
+    (await import('../src/db.js')).closeDatabase();
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
     dataDir = null;
     if (originalDataDir === undefined) delete process.env.OD_DATA_DIR;
     else process.env.OD_DATA_DIR = originalDataDir;
     serverModule = null;
+    vi.doUnmock('node:fs/promises');
     vi.resetModules();
   }, 30_000);
 
@@ -109,9 +111,26 @@ describe('project design-system copy route', () => {
 
   it('fails design-system workspace creation when a source file cannot be copied', async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'od-project-ds-copy-fail-'));
-    started = await startIsolatedServer(dataDir);
-
     const sourceId = `source-fail-${Date.now()}`;
+    const unreadable = join(dataDir, 'projects', sourceId, 'refs', 'unreadable.md');
+    // chmod(0) cannot remove read access on Windows or from a root process.
+    // Inject EACCES at this single file read and exercise the real rollback.
+    const injectAccessDenied = process.platform === 'win32' || process.getuid?.() === 0;
+    if (injectAccessDenied) {
+      vi.doMock('node:fs/promises', async (importOriginal) => {
+        const fs = await importOriginal<typeof import('node:fs/promises')>();
+        return {
+          ...fs,
+          async readFile(...args: Parameters<typeof fs.readFile>) {
+            if (args[0] === unreadable) {
+              throw Object.assign(new Error(`EACCES: permission denied, open '${unreadable}'`), { code: 'EACCES' });
+            }
+            return fs.readFile(...args);
+          },
+        };
+      });
+    }
+    started = await startIsolatedServer(dataDir);
     await postJson(`${started.url}/api/projects`, {
       id: sourceId,
       name: 'Broken Evidence Project',
@@ -126,7 +145,7 @@ describe('project design-system copy route', () => {
       name: 'refs/unreadable.md',
       content: '# Hidden evidence\nThis file must not be silently skipped.',
     });
-    await chmod(join(dataDir, 'projects', sourceId, 'refs', 'unreadable.md'), 0o000);
+    if (!injectAccessDenied) await chmod(unreadable, 0o000);
 
     const response = await fetch(`${started.url}/api/projects/${sourceId}/design-system-copy`, {
       method: 'POST',

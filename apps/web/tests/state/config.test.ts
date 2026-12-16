@@ -325,7 +325,8 @@ describe('mergeDaemonConfig', () => {
       },
     );
 
-    expect(merged.agentId).toBe('codex');
+    expect(merged.agentId).toBe('nimi');
+    expect(merged.mode).toBe('daemon');
     expect(merged.agentCliEnv).toEqual({});
   });
 
@@ -887,7 +888,7 @@ describe('fetchMediaProvidersFromDaemon', () => {
 });
 
 describe('buildMediaProvidersForDaemonSave', () => {
-  it('preserves a stored key while applying daemon/default non-secret values', () => {
+  it('preserves a stored key without adding a retired provider base URL', () => {
     expect(
       buildMediaProvidersForDaemonSave(
         {
@@ -912,7 +913,6 @@ describe('buildMediaProvidersForDaemonSave', () => {
       providers: {
         openai: {
           preserveApiKey: true,
-          baseUrl: 'https://api.openai.com/v1',
         },
       },
       force: true,
@@ -1014,31 +1014,19 @@ describe('loadConfig', () => {
     });
   });
 
-  it('migrates legacy OpenAI-compatible API configs to an explicit apiProtocol', () => {
-    const legacyConfig: Partial<AppConfig> = {
+  const moonshotBaseUrl = 'https://api.moonshot.cn/v1';
+  const openRouterBaseUrl = 'https://openrouter.ai/api/v1';
+
+  // The Nimi workspace restores the user's design preferences across all
+  // upstream config versions, never a saved provider, key or CLI.
+  it.each([
+    ['legacy OpenAI-compatible', {
       mode: 'api',
       apiKey: 'sk-test',
       baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-chat',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.mode).toBe('api');
-    expect(config.baseUrl).toBe('https://api.deepseek.com');
-    expect(config.model).toBe('deepseek-v4-flash');
-    expect(config.apiProtocol).toBe('openai');
-    expect(config.configMigrationVersion).toBe(3);
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('migrates retired provider defaults in active, protocol, and provider-draft configs', () => {
-    const moonshotBaseUrl = 'https://api.moonshot.cn/v1';
-    const persisted: Partial<AppConfig> = {
+    }],
+    ['retired model with protocol and provider drafts', {
       mode: 'api',
       apiProtocol: 'openai',
       apiKey: 'sk-moonshot',
@@ -1064,22 +1052,8 @@ describe('loadConfig', () => {
           },
         },
       },
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-
-    const config = loadConfig();
-
-    expect(config.model).toBe('kimi-k2.6');
-    expect(config.apiProtocolConfigs?.openai?.model).toBe('kimi-k2.6');
-    expect(
-      config.byokProviderConfigDrafts?.[`openai:${moonshotBaseUrl}`]?.apiConfig.model,
-    ).toBe('kimi-k2.6');
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('migrates the retired OpenRouter default from migration version 3', () => {
-    const openRouterBaseUrl = 'https://openrouter.ai/api/v1';
-    const persisted: Partial<AppConfig> = {
+    }],
+    ['version 3 OpenRouter', {
       mode: 'api',
       apiProtocol: 'openai',
       apiKey: 'sk-or-test',
@@ -1087,107 +1061,30 @@ describe('loadConfig', () => {
       model: 'anthropic/claude-3.7-sonnet',
       apiProviderBaseUrl: openRouterBaseUrl,
       configMigrationVersion: 3,
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-
-    const config = loadConfig();
-
-    expect(config.model).toBe('anthropic/claude-sonnet-4.6');
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('migrates legacy SiliconFlow Global configs to the known OpenAI preset', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['SiliconFlow Global', {
       mode: 'api',
       apiKey: 'sk-test',
       baseUrl: 'https://api.siliconflow.com/v1',
       model: 'deepseek-ai/DeepSeek-V3.1',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('openai');
-    expect(config.apiProviderBaseUrl).toBe('https://api.siliconflow.com/v1');
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('keeps the parsed config when re-persisting a downgraded protocol fails', () => {
-    // A stored `bedrock` protocol is downgraded on load, which re-persists via
-    // saveConfig(). If that localStorage write throws (quota / private mode),
-    // the valid parsed config must survive rather than being reset to defaults.
-    const persisted: Partial<AppConfig> = {
-      mode: 'api',
-      apiProtocol: 'bedrock',
-      apiKey: 'sk-secret',
-      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
-      model: 'anthropic.claude-3',
-      configMigrationVersion: 1,
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
-      throw new DOMException('exceeded', 'QuotaExceededError');
-    });
-    try {
-      const config = loadConfig();
-      // the unsupported protocol was still downgraded ...
-      expect(config.apiProtocol).toBe(DEFAULT_CONFIG.apiProtocol);
-      // ... but the rest of the user's config was NOT discarded to defaults
-      expect(config.mode).toBe('api');
-    } finally {
-      setItem.mockRestore();
-    }
-  });
-
-
-  it('backfills the fixed-origin base URL for AIHubMix when persisted empty', () => {
-    // AIHubMix hides the Base URL field, so older configs persisted an empty
-    // baseUrl. An empty base URL blocks the live model-list fetch, so loadConfig
-    // must resolve it to the canonical origin.
-    const persisted: Partial<AppConfig> = {
+    }],
+    ['empty AIHubMix origin', {
       mode: 'api',
       apiProtocol: 'aihubmix',
       apiKey: 'sk-test',
       baseUrl: '',
       model: 'claude-opus-4-8',
       configMigrationVersion: 1,
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('aihubmix');
-    expect(config.baseUrl).toBe('https://aihubmix.com/v1');
-  });
-
-  it('leaves a non-gateway protocol base URL untouched', () => {
-    const persisted: Partial<AppConfig> = {
+    }],
+    ['custom gateway', {
       mode: 'api',
       apiProtocol: 'openai',
       apiKey: 'sk-test',
       baseUrl: 'https://api.example.com/v1',
       model: 'gpt-4o',
       configMigrationVersion: 1,
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-
-    expect(loadConfig().baseUrl).toBe('https://api.example.com/v1');
-  });
-
-  it('keeps custom proxy paths containing bedrock-runtime on their selected protocol', () => {
-    const persisted: Partial<AppConfig> = {
+    }],
+    ['proxy path containing bedrock-runtime', {
       mode: 'api',
       apiProtocol: 'openai',
       apiKey: 'sk-proxy',
@@ -1195,66 +1092,21 @@ describe('loadConfig', () => {
       baseUrl: 'https://proxy.example.com/bedrock-runtime/v1',
       model: 'gpt-4o',
       configMigrationVersion: 1,
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(persisted));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('openai');
-    expect(config.apiKey).toBe('sk-proxy');
-    expect(config.apiVersion).toBe('2024-01-01');
-    expect(config.baseUrl).toBe('https://proxy.example.com/bedrock-runtime/v1');
-    expect(config.model).toBe('gpt-4o');
-    const migrated = JSON.parse(store.get('open-design:config') ?? '{}');
-    expect(migrated.apiKey).toBe('sk-proxy');
-    expect(store.get('open-design:config')).toContain('sk-proxy');
-  });
-
-  it('migrates legacy Anthropic API configs to an explicit apiProtocol', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['legacy Anthropic', {
       mode: 'api',
       apiKey: 'sk-test',
       baseUrl: 'https://api.anthropic.com',
       model: 'claude-sonnet-4-5',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('anthropic');
-  });
-
-  it('downgrades legacy Bedrock Runtime configs to the default chat protocol', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['inferred Bedrock', {
       mode: 'api',
       apiKey: 'bedrock-secret',
       apiVersion: 'bedrock-2023-05-31',
       baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
       model: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('anthropic');
-    expect(config.apiKey).toBe('');
-    expect(config.apiVersion).toBe('');
-    expect(config.baseUrl).toBe(DEFAULT_CONFIG.baseUrl);
-    expect(config.model).toBe(DEFAULT_CONFIG.model);
-    expect(config.apiProviderBaseUrl).toBe(DEFAULT_CONFIG.apiProviderBaseUrl);
-  });
-
-  it('downgrades explicitly persisted Bedrock configs to the default chat protocol', () => {
-    const savedConfig: Partial<AppConfig> = {
+    }],
+    ['explicit Bedrock with a second provider', {
       mode: 'api',
       apiProtocol: 'bedrock',
       apiKey: 'bedrock-secret',
@@ -1275,160 +1127,100 @@ describe('loadConfig', () => {
           model: 'gpt-4o',
         },
       },
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(savedConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('anthropic');
-    expect(config.apiKey).toBe('');
-    expect(config.apiVersion).toBe('');
-    expect(config.baseUrl).toBe(DEFAULT_CONFIG.baseUrl);
-    expect(config.model).toBe(DEFAULT_CONFIG.model);
-    expect(config.apiProviderBaseUrl).toBe(DEFAULT_CONFIG.apiProviderBaseUrl);
-    expect(config.apiProtocolConfigs?.bedrock).toBeUndefined();
-    expect(config.apiProtocolConfigs?.openai).toEqual({
-      apiKey: 'sk-openai',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4o',
-    });
-
-    const persisted = JSON.parse(
-      store.get('open-design:config') ?? '{}',
-    ) as Partial<AppConfig>;
-    expect(persisted.apiProtocol).toBe('anthropic');
-    expect(persisted.apiKey).toBe('');
-    expect(persisted.apiVersion).toBe('');
-    expect(persisted.baseUrl).toBe(DEFAULT_CONFIG.baseUrl);
-    expect(persisted.apiProtocolConfigs?.bedrock).toBeUndefined();
-    expect(persisted.apiProtocolConfigs?.openai).toEqual({
-      apiKey: 'sk-openai',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4o',
-    });
-  });
-
-  it('infers protocol for legacy daemon-mode API fields without changing mode', () => {
-    const daemonConfig: Partial<AppConfig> = {
+    }],
+    ['daemon with a stored CLI choice', {
       mode: 'daemon',
       apiKey: 'sk-test',
       baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-chat',
       agentId: 'codex',
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(daemonConfig));
-
-    const config = loadConfig();
-
-    expect(config.mode).toBe('daemon');
-    expect(config.apiProtocol).toBe('openai');
-    expect(config.configMigrationVersion).toBe(3);
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('migrates legacy Ollama Cloud configs to an explicit ollama apiProtocol', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['Ollama Cloud', {
       mode: 'api',
       apiKey: 'ollama-key',
       baseUrl: 'https://ollama.com',
       model: 'gpt-oss:120b',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.mode).toBe('api');
-    expect(config.baseUrl).toBe('https://ollama.com');
-    expect(config.model).toBe('gpt-oss:120b');
-    expect(config.apiProtocol).toBe('ollama');
-    expect(config.apiProviderBaseUrl).toBe('https://ollama.com');
-    expect(config.configMigrationVersion).toBe(3);
-    expect(config.configMigrationVersion).toBe(3);
-  });
-
-  it('migrates legacy ollama.com configs with a custom base URL path', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['Ollama Cloud /api', {
       mode: 'api',
       apiKey: 'ollama-key',
       baseUrl: 'https://ollama.com/api',
       model: 'deepseek-v4-pro',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('ollama');
-    // /api suffix must be stripped so the daemon doesn't build /api/api/chat.
-    expect(config.baseUrl).toBe('https://ollama.com');
-  });
-
-  it('migrates legacy ollama.com configs with a trailing /api/ suffix', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['Ollama Cloud /api/', {
       mode: 'api',
       apiKey: 'ollama-key',
       baseUrl: 'https://ollama.com/api/',
       model: 'glm-5',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('ollama');
-    expect(config.baseUrl).toBe('https://ollama.com');
-  });
-
-  it('does not overwrite an already explicit apiProtocol', () => {
-    const explicitConfig: Partial<AppConfig> = {
+    }],
+    ['explicit protocol with an unrelated endpoint', {
       mode: 'api',
       apiProtocol: 'anthropic',
       apiKey: 'sk-test',
       baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-chat',
-      agentId: null,
-      skillId: null,
-      designSystemId: null,
-    };
-    store.set('open-design:config', JSON.stringify(explicitConfig));
-
-    const config = loadConfig();
-
-    expect(config.apiProtocol).toBe('anthropic');
-  });
-
-  it('preserves saved settings when migration sees a malformed base URL', () => {
-    const legacyConfig: Partial<AppConfig> = {
+    }],
+    ['malformed URL', {
       mode: 'api',
       apiKey: 'sk-test',
       baseUrl: 'https://[broken-ipv6',
       model: 'custom-model',
+    }],
+  ] satisfies [string, Partial<AppConfig>][])('restores settings from %s without selecting a provider', (_, legacy: Partial<AppConfig>) => {
+    store.set('open-design:config', JSON.stringify({ ...legacy, skillId: 'saved-skill' }));
+    const restored = loadConfig();
+    expect(restored).toMatchObject({
+      mode: 'daemon',
+      agentId: 'nimi',
+      skillId: 'saved-skill',
+      apiProtocol: DEFAULT_CONFIG.apiProtocol,
+      apiKey: '',
+      apiVersion: '',
+      baseUrl: '',
+      apiProviderBaseUrl: '',
+      model: '',
+      configMigrationVersion: 3,
+    });
+    expect(restored.apiProtocolConfigs).toEqual({});
+    expect(restored.byokProviderConfigDrafts).toEqual({});
+    if (legacy.apiProtocol === 'bedrock') {
+      const migrated = JSON.parse(store.get('open-design:config') ?? '{}');
+      expect(migrated).toMatchObject({ agentId: 'nimi', apiKey: '', apiVersion: '', baseUrl: '' });
+      expect(migrated.apiProtocolConfigs).toEqual({});
+    }
+  });
+
+  it('keeps the parsed config when re-persisting a downgraded protocol fails', () => {
+    // A stored `bedrock` protocol is downgraded on load, which re-persists via
+    // saveConfig(). If that localStorage write throws (quota / private mode),
+    // the valid parsed config must survive rather than being reset to defaults.
+    const persisted: Partial<AppConfig> = {
+      mode: 'api',
+      apiProtocol: 'bedrock',
+      apiKey: 'sk-secret',
+      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+      model: 'anthropic.claude-3',
+      configMigrationVersion: 1,
       agentId: null,
-      skillId: null,
+      skillId: 'saved-skill',
       designSystemId: null,
     };
-    store.set('open-design:config', JSON.stringify(legacyConfig));
-
-    const config = loadConfig();
-
-    expect(config.mode).toBe('api');
-    expect(config.apiKey).toBe('sk-test');
-    expect(config.baseUrl).toBe('https://[broken-ipv6');
-    expect(config.model).toBe('custom-model');
-    expect(config.apiProtocol).toBe('anthropic');
+    store.set('open-design:config', JSON.stringify(persisted));
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('exceeded', 'QuotaExceededError');
+    });
+    try {
+      const config = loadConfig();
+      expect(setItem).toHaveBeenCalled();
+      expect(config.apiProtocol).toBe(DEFAULT_CONFIG.apiProtocol);
+      expect(config.mode).toBe('daemon');
+      expect(config.skillId).toBe('saved-skill');
+      expect(config.apiKey).toBe('');
+    } finally {
+      setItem.mockRestore();
+    }
   });
+
 
   it('preserves a valid saved accent color while forcing the theme back to light', () => {
     const savedConfig: Partial<AppConfig> = {
@@ -1513,7 +1305,25 @@ describe('loadConfig', () => {
 });
 
 describe('saveConfig', () => {
-  it('persists Local BYOK API keys while removing unpublished secure-profile metadata', () => {
+  it('drops legacy credentials and catalogue selection from a Nimi profile before re-saving', () => {
+    store.set('open-design:config', JSON.stringify({
+      mode: 'api',
+      apiProtocol: 'aihubmix',
+      apiKey: 'fixture-main',
+      apiProtocolConfigs: { aihubmix: { apiKey: 'fixture-protocol' } },
+      byokProviderConfigDrafts: { 'aihubmix:test': { apiConfig: { apiKey: 'fixture-draft' } } },
+      mediaProviders: { openai: { apiKey: 'fixture-media' } },
+      skillId: 'saved-skill',
+    }));
+    const loaded = loadConfig();
+    expect(loaded).toMatchObject({ mode: 'daemon', agentId: 'nimi', skillId: 'saved-skill' });
+    expect(loaded.apiProtocol).toBe(DEFAULT_CONFIG.apiProtocol);
+    expect(JSON.stringify(loaded)).not.toContain('fixture-');
+    saveConfig(loaded);
+    expect(store.get('open-design:config')).not.toContain('fixture-');
+  });
+
+  it('removes legacy BYOK keys and unpublished secure-profile metadata from Nimi preferences', () => {
     store.set('open-design:config', JSON.stringify({
       ...DEFAULT_CONFIG,
       mode: 'api',
@@ -1539,19 +1349,19 @@ describe('saveConfig', () => {
     }));
 
     const loaded = loadConfig();
-    expect(loaded.apiKey).toBe('top-level-secret');
-    expect(loaded.apiProtocolConfigs?.openai?.apiKey).toBe('protocol-secret');
-    expect(loaded.byokProviderConfigDrafts?.openrouter?.apiConfig.apiKey).toBe('draft-secret');
+    expect(loaded.apiKey).toBe('');
+    expect(loaded.apiProtocolConfigs).toEqual({});
+    expect(loaded.byokProviderConfigDrafts).toEqual({});
     saveConfig(loaded);
 
     const raw = store.get('open-design:config') ?? '';
     const saved = JSON.parse(raw);
-    expect(raw).toContain('top-level-secret');
-    expect(raw).toContain('protocol-secret');
-    expect(raw).toContain('draft-secret');
-    expect(saved.apiKey).toBe('top-level-secret');
-    expect(saved.apiProtocolConfigs.openai.apiKey).toBe('protocol-secret');
-    expect(saved.byokProviderConfigDrafts.openrouter.apiConfig.apiKey).toBe('draft-secret');
+    expect(raw).not.toContain('top-level-secret');
+    expect(raw).not.toContain('protocol-secret');
+    expect(raw).not.toContain('draft-secret');
+    expect(saved.apiKey).toBe('');
+    expect(saved.apiProtocolConfigs).toEqual({});
+    expect(saved.byokProviderConfigDrafts).toEqual({});
     expect(saved.byokProfileId).toBeUndefined();
     expect(saved.byokCredentialConfigured).toBeUndefined();
   });

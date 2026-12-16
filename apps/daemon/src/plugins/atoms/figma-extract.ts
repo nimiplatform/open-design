@@ -148,7 +148,7 @@ export async function runFigmaExtract(opts: FigmaExtractOptions): Promise<FigmaE
   // Honoured only when offlineAssets !== true. Spec §10.3.1: asset
   // exports cover every leaf node the file marks for export; v1
   // lifts every leaf node we have a box for and lets the human
-  // prune from `figma/assets/<id>.<ext>` later.
+  // prune from `figma/assets/<encoded-id>.<ext>` later.
   const assetCandidates = pickAssetCandidates(tree);
   if (opts.offlineAssets !== true && assetCandidates.length > 0) {
     const assetFormat = opts.assetFormat ?? 'svg';
@@ -254,7 +254,9 @@ async function downloadAssets(args: {
           continue;
         }
         const ext = args.assetFormat === 'jpg' ? 'jpg' : args.assetFormat;
-        const safeId = id.replace(/[^A-Za-z0-9_:-]+/g, '-');
+        // Figma ids contain colons, which name alternate streams on NTFS.
+        // Encode the id as one path segment and retain the original in metadata.
+        const safeId = encodeURIComponent(id);
         await fsp.writeFile(path.join(args.assetsDir, `${safeId}.${ext}`), buf);
       } catch (err) {
         issues.push({ id, type: 'asset', reason: `download error: ${(err as Error).message}` });

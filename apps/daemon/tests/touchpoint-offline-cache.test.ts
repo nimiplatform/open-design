@@ -33,7 +33,6 @@ function createTouchpointContentCache(directory: string) {
   fixtureCaches.set(directory, cache);
   return cache;
 }
-afterEach(() => { for (const cache of fixtureCaches.values()) cache.close(); fixtureCaches.clear(); });
 
 const digest = (value: string) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const base64 = (value: string) => Buffer.from(value, 'utf8').toString('base64');
@@ -148,6 +147,9 @@ beforeEach(() => {
   vi.setSystemTime(T0);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  for (const cache of fixtureCaches.values()) cache.close();
+  fixtureCaches.clear();
   vi.useRealTimers();
   rmSync(dataDir, { recursive: true, force: true });
 });
@@ -647,18 +649,28 @@ describe('generation provenance and durable renewal failures', () => {
     const reader = createTouchpointContentCache(dataDir);
     expect(reader.held(MODAL)).not.toBeNull(); expect(reader.replayOffline(MODAL, 'upstream_unreachable')).toBeNull();
   });
-  it.each(['full', 'trimmed'].flatMap(kind => ['file-fsync', 'directory-fsync'].map(fault => [kind, fault] as const)))
+  // Windows does not fsync directories. Fail after publication there too, with the new file visible.
+  const publicationFault = process.platform === 'win32' ? 'post-rename' : 'directory-fsync';
+  it.each(['full', 'trimmed'].flatMap(kind => ['file-fsync', publicationFault].map(fault => [kind, fault] as const)))
   ('%s renewal with %s failure never settles old replay eligibility', (kind, fault) => {
     const writer = createTouchpointContentCache(dataDir);
     writer.remember(MODAL, fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY));
     const held = writer.held(MODAL)!;
     const token = writer.beginAuthority(MODAL.scope)!; expect(token).not.toBeNull();
     vi.advanceTimersByTime(1_000);
-    const original = fs.fsyncSync;
-    vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-      if (fs.fstatSync(fd).isDirectory() === (fault === 'directory-fsync')) throw new Error('sync failure');
-      original(fd);
-    });
+    if (fault === 'post-rename') {
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+        rename(source, target);
+        throw new Error('uncertain rename outcome');
+      });
+    } else {
+      const original = fs.fsyncSync;
+      vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+        if (fs.fstatSync(fd).isDirectory() === (fault === 'directory-fsync')) throw new Error('sync failure');
+        original(fd);
+      });
+    }
     const response = fullResponse(MODAL.placementKey, 'modal.js', MODAL_ENTRY, { serverTime: iso(T0 + 1_000), endsAt: iso(T0 + 2_000) });
     if (kind === 'full') writer.remember(MODAL, response);
     else { const { content: _content, ...envelope } = response; writer.reassemble(MODAL, held, { ...envelope, contentOmitted: true }); }

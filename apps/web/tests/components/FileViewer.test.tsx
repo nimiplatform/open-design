@@ -102,6 +102,7 @@ import type { Dict } from '../../src/i18n/types';
 import { emptyManualEditStyles } from '../../src/edit-mode/types';
 import { __resetPreviewIsolationCache } from '../../src/runtime/powered-preview';
 import { installPreviewIframeMessageObserver } from '../../src/observability/iframe-error';
+import { previewResponse } from '../helpers/project-preview';
 import { readExpandedIndexCss } from '../helpers/read-expanded-css';
 import { resetWorkspaceContextCache } from '../../src/collab/useWorkspaceContext';
 import {
@@ -156,6 +157,25 @@ function stubFetchWithWorkspaceContext(context: WorkspaceCollabContext | null): 
     }),
   );
 }
+
+function stubProjectPreview() {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => (
+    previewResponse(input) ?? Response.json({ deployments: [] })
+  ));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+async function waitForUrlPreview(fileName: string) {
+  return waitFor(() => {
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    expect(frame.getAttribute('data-od-render-mode')).toBe('url-load');
+    expect(new URL(frame.src).pathname).toBe(`/api/projects/project-1/preview/scope-live/${fileName}`);
+    return frame;
+  });
+}
+
+const PREVIEW_BRIDGES = 'odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=preview-document-';
 
 function renderWithProjectWorkspace(
   ui: ReactElement,
@@ -1485,7 +1505,8 @@ describe('FileViewer SVG artifacts', () => {
     expect(sourceMarkup).not.toContain('<img');
   });
 
-  it('keeps a URL-loaded preview iframe alive while the viewer unmounts and remounts', () => {
+  it('keeps a URL-loaded preview iframe alive while the viewer unmounts and remounts', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -1524,8 +1545,8 @@ describe('FileViewer SVG artifacts', () => {
 
     const { container } = render(<Shell />);
 
-    const firstFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(firstFrame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
+    const firstFrame = await waitForUrlPreview('page.html');
+    expect(firstFrame.getAttribute('src')).toContain(`page.html?v=1710000000&r=0&${PREVIEW_BRIDGES}`);
     const firstSrc = firstFrame.getAttribute('src');
 
     fireEvent.click(screen.getByRole('button', { name: 'Leave project' }));
@@ -1534,11 +1555,12 @@ describe('FileViewer SVG artifacts', () => {
     expect(screen.getByTestId('home-view')).toBeTruthy();
     const parkedFrame = container.querySelector<HTMLIFrameElement>('.iframe-keep-alive-pool iframe');
     expect(parkedFrame).toBe(firstFrame);
-    expect(parkedFrame?.getAttribute('src')).toBe(firstFrame.getAttribute('src'));
+    expect(parkedFrame?.getAttribute('src')).toBe(firstSrc);
 
     fireEvent.click(screen.getByRole('button', { name: 'Return project' }));
 
     expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
+    expect(await waitForUrlPreview('page.html')).toBe(firstFrame);
     expect(firstFrame.getAttribute('src')).toBe(firstSrc);
   });
 
@@ -2222,7 +2244,8 @@ describe('FileViewer SVG artifacts', () => {
     expect(secondFrame.getAttribute('src')).toBe('/api/projects/project-1/raw/page.html?v=1&r=0');
   });
 
-  it('URL-loads a plain HTML preview iframe instead of inlining via srcDoc', () => {
+  it('URL-loads a plain HTML preview iframe instead of inlining via srcDoc', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -2238,24 +2261,28 @@ describe('FileViewer SVG artifacts', () => {
       },
     });
 
-    const markup = renderToStaticMarkup(
-      <FileViewer projectId="project-1" projectKind="prototype" file={file} liveHtml="<html><body>hi</body></html>" />,
-    );
+    const viewer = <FileViewer projectId="project-1" projectKind="prototype" file={file} liveHtml="<html><body>hi</body></html>" />;
+    const markup = renderToStaticMarkup(viewer);
 
     expect(markup).toContain('data-testid="artifact-preview-frame"');
     expect(markup).toContain('data-od-render-mode="url-load"');
     expect(markup).toContain('data-od-render-mode="url-load" data-od-active="true"');
     expect(markup).toContain('data-od-render-mode="srcdoc" data-od-active="false"');
-    expect(markup).toContain('src="/api/projects/project-1/raw/page.html?v=1710000000&amp;r=0&amp;odPreviewBridge=scroll&amp;odPreviewBridge=selection&amp;odPreviewBridge=snapshot&amp;odPreviewBridge=observability&amp;odPreviewEpoch=preview-document-');
+    expect(markup).toContain('src="about:blank"');
+    expect(markup).not.toContain('/raw/page.html');
     expect(markup).toContain('sandbox="allow-scripts allow-forms allow-downloads"');
+
+    render(viewer);
+    expect(screen.getByTestId('artifact-preview-frame').getAttribute('src')).toBe('about:blank');
+    const frame = await waitForUrlPreview('page.html');
+    expect(frame.getAttribute('src')).toContain(`page.html?v=1710000000&r=0&${PREVIEW_BRIDGES}`);
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-downloads');
+    expect(frame.hasAttribute('srcdoc')).toBe(false);
   });
 
-  it('does not mint a second preview capability for Workspace URL-load HTML', () => {
+  it('does not mint a second preview capability for Workspace URL-load HTML', async () => {
     const context = teamWorkspaceContext();
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => (
-      Response.json({ deployments: [] })
-    ));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = stubProjectPreview();
 
     renderWithProjectWorkspace(
       <FileViewer
@@ -2280,16 +2307,14 @@ describe('FileViewer SVG artifacts', () => {
       context,
     );
 
-    expect(
-      (screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement)
-        .getAttribute('data-od-render-mode'),
-    ).toBe('url-load');
-    expect(fetchMock.mock.calls.some(([input]) => (
+    await waitForUrlPreview('page.html');
+    expect(fetchMock.mock.calls.filter(([input]) => (
       String(input).includes('/api/projects/project-1/preview-url')
-    ))).toBe(false);
+    ))).toHaveLength(1);
   });
 
-  it('carries verified Team identity on browser-owned URL preview navigation', () => {
+  it('uses the authorized Team preview without exposing workspace identity to the browser', async () => {
+    const fetchMock = stubProjectPreview();
     const file = baseFile({
       name: 'team-page.html',
       path: 'team-page.html',
@@ -2305,7 +2330,7 @@ describe('FileViewer SVG artifacts', () => {
       },
     });
 
-    const markup = renderToStaticMarkup(
+    const viewer = (
       <CollabProvider value={projectWorkspaceCollabValue(teamWorkspaceContext())}>
         <FileViewer
           projectId="project-1"
@@ -2313,14 +2338,20 @@ describe('FileViewer SVG artifacts', () => {
           file={file}
           liveHtml="<html><body>team</body></html>"
         />
-      </CollabProvider>,
+      </CollabProvider>
     );
 
+    const markup = renderToStaticMarkup(viewer);
     expect(markup).toContain('data-od-render-mode="url-load" data-od-active="true"');
-    expect(markup).toContain(
-      'src="/api/projects/project-1/raw/team-page.html?workspaceId=ws-1',
+    expect(markup).not.toContain('/raw/team-page.html');
+    render(viewer);
+    const frame = await waitForUrlPreview('team-page.html');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/projects/project-1/preview-url?file=team-page.html',
+      { cache: 'no-store' },
     );
-    expect(markup).toContain('workspaceMemberId=wm-1');
+    expect(frame.getAttribute('data-od-active')).toBe('true');
+    expect(frame.src).not.toMatch(/workspaceId|workspaceMemberId|ws-1|wm-1/);
   });
 
   it('routes brand extraction stop requests from the preview iframe', async () => {
@@ -2389,7 +2420,8 @@ describe('FileViewer SVG artifacts', () => {
     expect(markup).not.toContain('class="deck-nav"');
   });
 
-  it('reloads a URL-loaded HTML preview with a new cache key without replacing the iframe', () => {
+  it('reloads a URL-loaded HTML preview with a new cache key without replacing the iframe', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -2414,17 +2446,18 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(frame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
+    const frame = await waitForUrlPreview('page.html');
+    expect(frame.getAttribute('src')).toContain(`page.html?v=1710000000&r=0&${PREVIEW_BRIDGES}`);
 
     fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
 
     const reloadedFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     expect(reloadedFrame).toBe(frame);
-    expect(reloadedFrame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=1&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
+    expect(reloadedFrame.getAttribute('src')).toContain(`/api/projects/project-1/preview/scope-live/page.html?v=1710000000&r=1&${PREVIEW_BRIDGES}`);
   });
 
-  it('keeps raw file-watch refresh measurements on the refreshed document epoch', async () => {
+  it('keeps scoped file-watch refresh measurements on the refreshed document epoch', async () => {
+    stubProjectPreview();
     const replaceMock = vi.fn();
     const frameWindows = new WeakMap<HTMLIFrameElement, Window>();
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
@@ -2471,7 +2504,7 @@ describe('FileViewer SVG artifacts', () => {
       liveHtml: '<html><body><main style="min-width:1440px">Wide</main></body></html>',
     };
     const { rerender } = render(<FileViewer {...props} />);
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const frame = await waitForUrlPreview('page.html');
     const initialEpoch = new URL(frame.src).searchParams.get('odPreviewEpoch');
     expect(initialEpoch).toMatch(/^preview-document-\d+$/);
 
@@ -2480,7 +2513,7 @@ describe('FileViewer SVG artifacts', () => {
     await waitFor(() => expect(frame.getAttribute('src')).toContain('fr=7'));
     expect(replaceMock).not.toHaveBeenCalled();
     const refreshedUrl = new URL(frame.src, window.location.href);
-    expect(refreshedUrl.pathname).toBe('/api/projects/project-1/raw/page.html');
+    expect(refreshedUrl.pathname).toBe('/api/projects/project-1/preview/scope-live/page.html');
     expect(refreshedUrl.searchParams.get('fr')).toBe('7');
     expect(refreshedUrl.searchParams.get('odPreviewEpoch')).toMatch(/^preview-document-\d+$/);
     expect(refreshedUrl.searchParams.get('odPreviewEpoch')).not.toBe(initialEpoch);
@@ -2498,6 +2531,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('applies a committed file-watch generation and refreshed mtime in one preview navigation', async () => {
+    stubProjectPreview();
     const replaceMock = vi.fn();
     const frameWindows = new WeakMap<HTMLIFrameElement, Window>();
     vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(function (this: HTMLIFrameElement) {
@@ -2535,7 +2569,7 @@ describe('FileViewer SVG artifacts', () => {
     const { rerender } = render(
       <FileViewer {...sharedProps} file={htmlFile(1_000)} filesRefreshKey={1} />,
     );
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const frame = await waitForUrlPreview('watch-coalesce.html');
     const initialSrc = frame.getAttribute('src');
     const navigations: string[] = [];
     const observer = new MutationObserver(() => {
@@ -2560,6 +2594,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('prewarms the latest file-watch refresh while retained and does not navigate on reactivation', async () => {
+    stubProjectPreview();
     const replaceMock = vi.fn();
     const frameWindows = new WeakMap<HTMLIFrameElement, Window>();
     vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(function (this: HTMLIFrameElement) {
@@ -2595,7 +2630,7 @@ describe('FileViewer SVG artifacts', () => {
       liveHtml: '<html><body>retained</body></html>',
     };
     const { rerender } = render(<FileViewer {...props} />);
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const frame = await waitForUrlPreview('retained.html');
     const initialSrc = frame.getAttribute('src');
     replaceMock.mockClear();
 
@@ -2653,6 +2688,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('prewarms simultaneous mtime and file-watch updates while retained, then reactivates without navigation', async () => {
+    stubProjectPreview();
     const replaceMock = vi.fn();
     const frameWindows = new WeakMap<HTMLIFrameElement, Window>();
     vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(function (this: HTMLIFrameElement) {
@@ -2690,7 +2726,7 @@ describe('FileViewer SVG artifacts', () => {
     const { rerender } = render(
       <FileViewer {...sharedProps} file={htmlFile(1_000)} filesRefreshKey={1} />,
     );
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const frame = await waitForUrlPreview('retained-version.html');
     const initialSrc = frame.getAttribute('src');
     replaceMock.mockClear();
 
@@ -3054,6 +3090,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('restores captured URL preview state once after the matching prewarmed document is verified', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -3078,7 +3115,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    const initialUrlFrame = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement | null;
+    const initialUrlFrame = await waitForUrlPreview('page.html');
     const initialSrcDocFrame = container.querySelector('iframe[data-od-render-mode="srcdoc"]') as HTMLIFrameElement | null;
 
     expect(initialUrlFrame).toBeTruthy();
@@ -3311,6 +3348,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('returns to the URL transport after leaving manual edit without persisted changes', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -3335,7 +3373,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    expect((screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement).getAttribute('data-od-render-mode')).toBe('url-load');
+    await waitForUrlPreview('page.html');
 
     fireEvent.click(screen.getByTestId('manual-edit-mode-toggle'));
     const editFrame = await waitFor(() => {
@@ -3357,6 +3395,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('settles manual edit and reloads through the URL transport', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -3381,6 +3420,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
+    await waitForUrlPreview('page.html');
     fireEvent.click(screen.getByTestId('manual-edit-mode-toggle'));
     const editFrame = await waitFor(() => {
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -4540,6 +4580,8 @@ describe('FileViewer SVG artifacts', () => {
     let postCount = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: unknown, opts?: { method?: string; body?: BodyInit | null }) => {
       const value = String(url);
+      const preview = previewResponse(value);
+      if (preview) return preview;
       if (value.includes('/files') && opts?.method === 'POST') {
         postCount += 1;
         persistedSource = (JSON.parse(String(opts.body)) as { content: string }).content;
@@ -4568,6 +4610,7 @@ describe('FileViewer SVG artifacts', () => {
         liveHtml={initialSource}
       />,
     );
+    await waitForUrlPreview('page.html');
     const toggle = screen.getByTestId('manual-edit-mode-toggle');
     fireEvent.click(toggle);
     const frame = await waitFor(() => {
@@ -5066,6 +5109,7 @@ describe('FileViewer SVG artifacts', () => {
   });
 
   it('keeps the URL document warm across repeated Code and Preview switches', async () => {
+    stubProjectPreview();
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -5089,11 +5133,8 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    const initialFrame = container.querySelector(
-      'iframe[data-od-render-mode="url-load"]',
-    ) as HTMLIFrameElement;
+    const initialFrame = await waitForUrlPreview('page.html');
     const initialSrc = initialFrame.getAttribute('src');
-    expect(initialSrc).toContain('/raw/');
 
     for (let index = 0; index < 6; index += 1) {
       fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
@@ -5154,7 +5195,8 @@ describe('FileViewer SVG artifacts', () => {
     });
   });
 
-  it('uses the next file URL immediately when switching URL-loaded HTML previews', () => {
+  it('clears the previous URL immediately and loads only the next file’s authorized preview', async () => {
+    stubProjectPreview();
     const first = baseFile({
       name: 'first.html',
       path: 'first.html',
@@ -5203,18 +5245,18 @@ describe('FileViewer SVG artifacts', () => {
 
     const { container } = render(<Switcher />);
     const getFrame = () => container.querySelector<HTMLIFrameElement>('[data-testid="artifact-preview-frame"]');
-    const initialFrame = getFrame();
-    expect(initialFrame?.getAttribute('src')).toContain('/api/projects/project-1/raw/first.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
+    const initialFrame = await waitForUrlPreview('first.html');
+    expect(initialFrame.getAttribute('src')).toContain(`first.html?v=1710000000&r=0&${PREVIEW_BRIDGES}`);
 
     const observationsBeforeSwitch = observedCommittedSrcs.length;
     fireEvent.click(screen.getByRole('button', { name: 'Switch file' }));
 
     const nextFrame = getFrame();
     expect(nextFrame).toBeTruthy();
-    expect(observedCommittedSrcs[observationsBeforeSwitch]).toContain(
-      '/api/projects/project-1/raw/second.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=',
-    );
-    expect(nextFrame?.getAttribute('src')).toContain('/api/projects/project-1/raw/second.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
+    expect(observedCommittedSrcs[observationsBeforeSwitch]).toBe('about:blank');
+    expect(nextFrame?.getAttribute('src')).toBe('about:blank');
+    const authorizedFrame = await waitForUrlPreview('second.html');
+    expect(authorizedFrame.getAttribute('src')).toContain(`second.html?v=1710000000&r=0&${PREVIEW_BRIDGES}`);
   });
 
   it('allows downloads in the in-tab HTML presentation iframe', { timeout: 10_000 }, async () => {
@@ -9967,13 +10009,14 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('keeps the URL-loaded iframe active when opening Draw after the URL preview bridge is ready', async () => {
+    stubProjectPreview();
     const { container } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml='<html><body><button>Stateful tab</button><main data-od-id="hero">Hero</main></body></html>'
       />,
     );
 
-    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const urlFrame = await waitForUrlPreview('preview.html');
     const srcDocFrame = screen.getByTestId('artifact-preview-frame-srcdoc') as HTMLIFrameElement;
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
     expect(urlFrame.getAttribute('src')).toContain('odPreviewBridge=snapshot');
@@ -10002,18 +10045,17 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('keeps the URL-load iframe warm while the Draw bar is open (no reload on close)', async () => {
+    stubProjectPreview();
     const { container } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
       />,
     );
 
-    const urlFrame = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement | null;
-    expect(urlFrame).toBeTruthy();
-    expect(urlFrame?.getAttribute('data-od-active')).toBe('true');
-    const warmSrc = urlFrame?.getAttribute('src') ?? '';
+    const urlFrame = await waitForUrlPreview('preview.html');
+    expect(urlFrame.getAttribute('data-od-active')).toBe('true');
+    const warmSrc = urlFrame.getAttribute('src');
     expect(warmSrc).not.toBe('about:blank');
-    expect(warmSrc).toContain('/raw/');
 
     // Opening Draw before bridge-ready flips the *visible* frame to the
     // materialized srcDoc bridge (see the test above), but the URL-load iframe
@@ -10035,12 +10077,14 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('holds the preview steady while the Draw bar is open instead of live-reloading on a file change', async () => {
+    stubProjectPreview();
     const { rerender } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile({ mtime: 1000 })}
         liveHtml='<html><body><main data-od-id="hero">Hero V1</main></body></html>'
       />,
     );
 
+    await waitForUrlPreview('preview.html');
     clickAgentTool('draw-overlay-toggle');
     await waitFor(() => {
       const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -10072,11 +10116,12 @@ describe('FileViewer tweaks toolbar', () => {
     await waitFor(() => {
       const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       expect(active.getAttribute('data-od-render-mode')).toBe('url-load');
-      expect(active.getAttribute('src') ?? '').toContain('v=999999');
+      expect(active.getAttribute('src')).toContain('/preview/scope-live/preview.html?v=999999');
     });
   });
 
   it('drops the annotation freeze when switching files so the new artifact shows immediately', async () => {
+    stubProjectPreview();
     const { container, rerender } = render(
       <FileViewer projectId="project-1" projectKind="prototype"
         file={htmlPreviewFile({ name: 'a.html', path: 'a.html' })}
@@ -10084,6 +10129,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
+    await waitForUrlPreview('a.html');
     clickAgentTool('draw-overlay-toggle');
     await waitFor(() => {
       expect((screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement).getAttribute('data-od-render-mode')).toBe('srcdoc');
@@ -10105,7 +10151,7 @@ describe('FileViewer tweaks toolbar', () => {
       expect(screen.queryByPlaceholderText('Add a note for this mark')).toBeNull();
       const urlFrame = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement | null;
       expect(urlFrame?.getAttribute('data-od-active')).toBe('true');
-      expect(urlFrame?.getAttribute('src') ?? '').toContain('b.html');
+      expect(urlFrame?.getAttribute('src')).toContain('/preview/scope-live/b.html');
     });
   });
 
@@ -10231,14 +10277,7 @@ describe('FileViewer tweaks toolbar', () => {
           ? input.url
           : String(input);
       if (url === '/api/projects/project-1/files') return filesResponse.promise;
-      if (url.includes('/api/projects/project-1/preview-url')) {
-        return new Response(JSON.stringify({
-          url: '/api/projects/project-1/preview/scope-personal/page.html',
-          file: 'page.html',
-          opaqueOrigin: true,
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return previewResponse(input) ?? Response.json({});
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -10255,35 +10294,61 @@ describe('FileViewer tweaks toolbar', () => {
 
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       expect(frame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+      expect(frame.srcdoc).toContain('data-od-lazy-srcdoc-transport');
       const initialTransport = frame.srcdoc;
       const previewWindow = installSandboxedPreviewWindow(frame);
       const post = vi.mocked(previewWindow.postMessage);
-      fireEvent.load(frame);
       const activations = () => post.mock.calls
         .map(([message]) => message)
         .filter((message) => message.type === 'od:srcdoc-transport-activate');
-      await waitFor(() => expect(activations()).toHaveLength(1));
+      // jsdom loads about:blank without running the storage shell. Hold that
+      // event until the scoped document probes the shell, then exercise the
+      // shell's ready-before-load handshake while the file list is pending.
+      const holdBlankLoad = (event: Event) => event.stopImmediatePropagation();
+      frame.addEventListener('load', holdBlankLoad, true);
+      try {
+        await waitFor(() => expect(post).toHaveBeenCalledWith(
+          { type: 'od:srcdoc-transport-shell-probe' },
+          '*',
+        ));
+      } finally {
+        frame.removeEventListener('load', holdBlankLoad, true);
+      }
+      expect(activations()).toHaveLength(0);
+      act(() => window.dispatchEvent(new MessageEvent('message', {
+        source: previewWindow,
+        data: { type: 'od:srcdoc-transport-ready' },
+      })));
+      expect(activations()).toHaveLength(1);
+      fireEvent.load(frame);
+      expect(activations()).toHaveLength(1);
       expect(activations()[0].html).toContain('src="assets/hero.png"');
+      expect(activations()[0].html).toContain(
+        `<base href="${window.location.origin}/api/projects/project-1/preview/scope-live/" data-od-project-preview-base>`,
+      );
 
-      filesResponse.resolve(new Response(JSON.stringify({
-        files: [
-          htmlPreviewFile({ name: 'page.html', path: 'page.html' }),
-          baseFile({
-            name: 'assets/hero.png',
-            path: 'assets/hero.png',
-            kind: 'image',
-            mime: 'image/png',
-          }),
-        ],
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
       await waitFor(() => {
         expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/projects/project-1/files')).toBe(true);
       });
-      await new Promise((resolve) => window.setTimeout(resolve, 25));
+      await act(async () => {
+        filesResponse.resolve(Response.json({
+          files: [
+            htmlPreviewFile({ name: 'page.html', path: 'page.html' }),
+            baseFile({
+              name: 'assets/hero.png',
+              path: 'assets/hero.png',
+              kind: 'image',
+              mime: 'image/png',
+            }),
+          ],
+        }));
+        await filesResponse.promise;
+      });
 
-      expect(fetchMock.mock.calls.some(([input]) => (
+      expect(fetchMock.mock.calls.filter(([input]) => (
         String(input).includes('/api/projects/project-1/preview-url')
-      ))).toBe(false);
+      ))).toHaveLength(1);
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
       expect(frame.srcdoc).toBe(initialTransport);
       expect(activations()).toHaveLength(1);
     } finally {
@@ -10515,6 +10580,7 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('preserves URL-loaded preview scroll when opening Draw', async () => {
+    stubProjectPreview();
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       cb(0);
       return 1;
@@ -10527,7 +10593,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const urlFrame = await waitForUrlPreview('preview.html');
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
     expect(urlFrame.getAttribute('src')).toContain('odPreviewBridge=scroll');
 
@@ -10560,13 +10626,14 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('keeps the URL-loaded preview mounted when opening comments', async () => {
+    stubProjectPreview();
     render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
       />,
     );
 
-    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const urlFrame = await waitForUrlPreview('preview.html');
     const srcDocFrame = screen.getByTestId('artifact-preview-frame-srcdoc') as HTMLIFrameElement;
     const postSpy = vi.spyOn(urlFrame.contentWindow!, 'postMessage');
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
@@ -10617,13 +10684,14 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('ignores stale URL selection bridge readiness after the preview URL changes and falls back to srcDoc comments', async () => {
+    stubProjectPreview();
     const { rerender } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile({ mtime: 1710000001 })}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
       />,
     );
 
-    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const urlFrame = await waitForUrlPreview('preview.html');
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
     const srcA = urlFrame.getAttribute('src') ?? '';
     expect(srcA).toContain('odPreviewBridge=selection');
@@ -10648,6 +10716,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     await waitFor(() => {
       expect(urlFrame.getAttribute('src')).not.toBe(srcA);
+      expect(urlFrame.getAttribute('src')).toContain('/preview/scope-live/preview.html?v=1710000002');
     });
 
     // The real navigation onLoad clears the latch and re-probes.
@@ -10676,13 +10745,14 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('accepts a URL selection bridge ready matching the current preview URL', async () => {
+    stubProjectPreview();
     const { rerender } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile({ mtime: 1710000001 })}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
       />,
     );
 
-    const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const urlFrame = await waitForUrlPreview('preview.html');
     const srcA = urlFrame.getAttribute('src') ?? '';
 
     rerender(
@@ -10692,6 +10762,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
     await waitFor(() => {
       expect(urlFrame.getAttribute('src')).not.toBe(srcA);
+      expect(urlFrame.getAttribute('src')).toContain('/preview/scope-live/preview.html?v=1710000002');
     });
 
     act(() => {

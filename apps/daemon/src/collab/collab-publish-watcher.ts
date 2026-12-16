@@ -15,6 +15,7 @@
 import type { ResourceHubPrincipal } from './resource-principal.js';
 
 export interface PublishWatchSubscription {
+  ready?: Promise<void>;
   unsubscribe: () => Promise<void> | void;
 }
 
@@ -135,6 +136,7 @@ export function createCollabPublishWatcher(deps: CollabPublishWatcherDeps): Coll
       }
       await reconciliationDone;
       await reconcile();
+      await subs.get(projectId)?.subscription.ready;
     },
     start() {
       if (timer) return;

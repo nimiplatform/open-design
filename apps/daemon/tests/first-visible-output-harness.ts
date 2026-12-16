@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import { createServer } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
-import { chmod, writeFile } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import path from 'node:path';
 import { expect } from 'vitest';
 
@@ -179,7 +179,7 @@ export async function writeFakeOpencode(
   body: string,
 ): Promise<string> {
   const bin = path.join(dir, name);
-  await writeFile(
+  return writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const SESSION = 'ses_first_visible_output_0001';
@@ -210,10 +210,7 @@ process.stdin.on('end', finish);
 process.stdin.on('error', finish);
 setTimeout(finish, 1500);
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return bin;
 }
 
 export const TELEMETRY_ENV_KEYS = [

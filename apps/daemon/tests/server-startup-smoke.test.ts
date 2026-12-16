@@ -1,6 +1,8 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -74,7 +76,10 @@ describe('daemon startup route smoke', () => {
   afterAll(async () => {
     await Promise.resolve(started.shutdown?.());
     await new Promise<void>((resolve) => started.server.close(() => resolve()));
-    await rmRecursiveWithRetry(dataDir);
+    (await import('../src/db.js')).closeDatabase();
+    // The server's close listener drains its diagnostics queue asynchronously.
+    // On Windows an open SQLite handle reports EBUSY before directory removal.
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
     if (originalDataDir === undefined) delete process.env.OD_DATA_DIR;
     else process.env.OD_DATA_DIR = originalDataDir;
     vi.resetModules();
@@ -326,7 +331,7 @@ describe('daemon startup route smoke', () => {
       await expect(health.json()).resolves.toMatchObject({ ok: true });
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -375,7 +380,7 @@ describe('daemon startup route smoke', () => {
       await expect(health.json()).resolves.toMatchObject({ ok: true });
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -432,7 +437,7 @@ describe('daemon startup route smoke', () => {
       expect(events).not.toContain('"failure_detail":"stream_error"');
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -489,7 +494,7 @@ describe('daemon startup route smoke', () => {
       expect(events).toContain('"failure_detail":"stream_error"');
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -559,7 +564,7 @@ describe('daemon startup route smoke', () => {
       expect(canceledPackage.artifacts).toEqual([]);
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -670,7 +675,7 @@ describe('daemon startup route smoke', () => {
     } finally {
       await Promise.all(activeRunIds.map((runId) => cancelRun(started.url, runId).catch(() => null)));
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -715,7 +720,7 @@ describe('daemon startup route smoke', () => {
       }, { timeout: 10_000 }).not.toEqual(expect.arrayContaining([firstRunId, secondRunId]));
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 
@@ -751,7 +756,7 @@ describe('daemon startup route smoke', () => {
       expect(replayAtTerminalCursor).toContain('event: end');
     } finally {
       await clearAgentCliEnv(started.url);
-      await rm(binDir, { recursive: true, force: true });
+      await removeFakeAgent(binDir);
     }
   });
 });
@@ -928,7 +933,7 @@ async function cancelRun(url: string, runId: string): Promise<RunStatus> {
 
 async function writeFailingClaudeBin(dir: string, name: string, stderr: string): Promise<string> {
   const bin = join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('claude 0.0.0-smoke');
   process.exit(0);
@@ -939,14 +944,12 @@ if (process.argv.includes('--help')) {
 }
 process.stderr.write(${JSON.stringify(stderr)});
 process.exit(1);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function writeHangingClaudeBin(dir: string, name: string): Promise<string> {
   const bin = join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('claude 0.0.0-smoke');
   process.exit(0);
@@ -955,10 +958,8 @@ if (process.argv.includes('--help')) {
   console.log('Usage: claude -p [--include-partial-messages] [--add-dir DIR]');
   process.exit(0);
 }
-setInterval(() => {}, 1000);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+${holdTestAgent}
+`);
 }
 
 async function writeCancelErrorClaudeBin(
@@ -968,7 +969,7 @@ async function writeCancelErrorClaudeBin(
   errorTiming: 'before-cancel' | 'after-cancel' = 'after-cancel',
 ): Promise<string> {
   const bin = join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 function writeFrame(frame) {
   fs.writeSync(1, JSON.stringify(frame) + '\\n');
@@ -1010,15 +1011,13 @@ if (${JSON.stringify(errorTiming)} === 'before-cancel') {
   writeErrorFrames('provider failed before cancellation');
 }
 fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');
-setInterval(() => {}, 1000);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+${holdTestAgent}
+`);
 }
 
 async function writeSuccessfulClaudeBin(dir: string, name: string): Promise<string> {
   const bin = join(dir, name);
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('claude 0.0.0-smoke');
   process.exit(0);
@@ -1037,9 +1036,7 @@ console.log(JSON.stringify({
   }
 }));
 setTimeout(() => process.exit(0), 20);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function readRunSse(url: string, runId: string, lastEventId?: number): Promise<string> {
@@ -1108,18 +1105,4 @@ async function waitForFile(filePath: string): Promise<void> {
     }
   }
   throw new Error(`file did not appear: ${filePath}`);
-}
-
-async function rmRecursiveWithRetry(target: string): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      await rm(target, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || attempt === 4) {
-        throw error;
-      }
-      await delay(100 * (attempt + 1));
-    }
-  }
 }

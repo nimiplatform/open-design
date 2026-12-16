@@ -324,13 +324,21 @@ describe('request ticket survives body classification', () => {
 });
 
 describe('pre-dispatch durability and route shutdown', () => {
-  it.each(['write', 'rename', 'file-fsync', 'directory-fsync'] as const)('never dispatches when pre-marker %s fails', async fault => {
+  // Windows does not fsync directories. Fail after publication there too, with the new file visible.
+  const publicationFault = process.platform === 'win32' ? 'post-rename' : 'directory-fsync';
+  it.each(['write', 'rename', 'file-fsync', publicationFault] as const)('never dispatches when pre-marker %s fails', async fault => {
     await answer(200, decision());
     const count = attempts.length;
     const fail = () => { throw Object.assign(new Error('authority storage fault'), { code: 'EIO' }); };
     if (fault === 'write') vi.spyOn(fs, 'writeFileSync').mockImplementation(fail);
     else if (fault === 'rename') vi.spyOn(fs, 'renameSync').mockImplementation(fail);
-    else {
+    else if (fault === 'post-rename') {
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+        rename(source, target);
+        fail();
+      });
+    } else {
       const original = fs.fsyncSync;
       vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
         if (fs.fstatSync(fd).isDirectory() === (fault === 'directory-fsync')) fail();

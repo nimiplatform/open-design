@@ -535,7 +535,7 @@ vi.mock('../../src/components/ProjectView', () => ({
       >
         Duplicate project
       </button>
-      <button type="button" onClick={onOpenSettings}>
+      <button type="button" onClick={() => onOpenSettings?.()}>
         Open settings from project
       </button>
       <button type="button" onClick={() => void onProjectsRefresh()}>
@@ -2867,7 +2867,11 @@ describe('App project creation routing', () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open catalog project' }));
+    await waitFor(() => {
+      expect(mockedListProjects).toHaveBeenCalled();
+      expect(screen.getByTestId('entry-projects-loading').textContent).toBe('false');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open catalog project' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('project-title').textContent).toBe('Catalog authority');
@@ -4305,6 +4309,10 @@ describe('App project creation routing', () => {
     await screen.findByTestId('project-view');
 
     fireEvent.click(screen.getByRole('button', { name: 'Authorize in settings' }));
+    // Model setup stays in the Nimi shell. Navigate to the app's settings
+    // separately to exercise the pending retry across a real route change.
+    expect(screen.getByTestId('project-view')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings from project' }));
     await screen.findByTestId('settings-surface');
     expect(window.location.pathname).toBe('/settings');
 
@@ -4378,6 +4386,10 @@ describe('App project creation routing', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Existing project' }));
     await screen.findByTestId('project-view');
     fireEvent.click(screen.getByRole('button', { name: 'Authorize in settings' }));
+    // Model setup stays in the Nimi shell. Navigate to the app's settings
+    // separately to exercise the pending retry across a real route change.
+    expect(screen.getByTestId('project-view')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings from project' }));
     await screen.findByTestId('settings-surface');
     expect(window.location.pathname).toBe('/settings');
 

@@ -224,6 +224,11 @@ export function resolvePackagedSmokeNamespace(
 }
 
 async function withEnv<T>(patch: EnvPatch, run: () => Promise<T>): Promise<T> {
+  // Node's os.homedir() reads USERPROFILE on Windows. Keep child daemons
+  // and fixture CLIs in the suite home, and restore both values together.
+  if (process.platform === 'win32' && 'HOME' in patch && !('USERPROFILE' in patch)) {
+    patch = { ...patch, USERPROFILE: patch.HOME };
+  }
   const previous = new Map<string, string | undefined>();
   for (const key of Object.keys(patch)) {
     previous.set(key, process.env[key]);

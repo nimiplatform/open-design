@@ -12,6 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { pauseProjectWatch } from '../project-watchers.js';
 
 import type {
   AuthorizedTeamProjectPullReceipt,
@@ -135,6 +136,9 @@ async function removeOwnedDirectory(
 }
 
 async function defaultSyncDirectory(directory: string): Promise<void> {
+  // Win32 cannot flush a directory handle opened by Node. The journal
+  // itself is flushed through its writable handle before every rename.
+  if (process.platform === 'win32') return;
   const handle = await open(directory, 'r');
   try {
     await handle.sync();
@@ -147,15 +151,6 @@ function directorySync(
   durability: PromotionDurability | undefined,
 ): (directory: string) => Promise<void> {
   return durability?.syncDirectory ?? defaultSyncDirectory;
-}
-
-async function syncFile(filePath: string): Promise<void> {
-  const handle = await open(filePath, 'r');
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
 }
 
 async function writeJournal(
@@ -175,8 +170,8 @@ async function writeJournal(
   await writeFile(tempPath, `${JSON.stringify(record, null, 2)}\n`, {
     encoding: 'utf8',
     mode: 0o600,
+    flush: true,
   });
-  await syncFile(tempPath);
   await rename(tempPath, journalPath);
   await syncDirectory(journalDir);
 }
@@ -355,7 +350,9 @@ export async function promoteAuthorizedTeamProjectStage<T>(
   };
   await writeJournal(journalPath, record, syncDirectory);
 
+  let resumeWatch: (() => Promise<void>) | undefined;
   try {
+    resumeWatch = await pauseProjectWatch(liveDir);
     if (liveExisted) {
       await inspectOwnedDirectory(liveDir, originalLiveIdentity!, 'live team mirror');
       await inspectOwnedDirectory(
@@ -451,6 +448,8 @@ export async function promoteAuthorizedTeamProjectStage<T>(
       );
     }
     throw error;
+  } finally {
+    await resumeWatch?.();
   }
 }
 

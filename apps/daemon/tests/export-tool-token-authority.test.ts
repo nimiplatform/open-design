@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -22,6 +22,7 @@ import {
   openDatabase,
 } from '../src/db.js';
 import { startServer } from '../src/server.js';
+import * as deckExport from '../src/deck-export.js';
 import { toolTokenRegistry } from '../src/tool-tokens.js';
 
 const execFileP = promisify(execFile);
@@ -153,7 +154,6 @@ describe('od export run-scoped project authority', () => {
         lastRendererAssetUrl = new URL('styles/export.css', input.baseHref).href;
         mkdirSync(input.outputDir, { recursive: true });
         rendererBlockingFile = path.join(input.outputDir, 'settled-render.png');
-        execFileSync('mkfifo', [rendererBlockingFile]);
         pending.signalInvocation();
         return pending.promise;
       }
@@ -324,7 +324,15 @@ describe('od export run-scoped project authority', () => {
     lastRendererAssetUrl = '';
     rendererBlockingFile = '';
 
-    // When: the route observes renderer settlement, then blocks reading the FIFO handoff.
+    // Windows has no mkfifo. Hold the actual renderer file read at a known
+    // boundary so the signed URL is checked before any bytes are returned.
+    let releaseRead!: () => void;
+    const allowRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const readSlides = deckExport.readSlideFiles;
+    const pendingRead = vi.spyOn(deckExport, 'readSlideFiles').mockImplementationOnce(async (files) => {
+      await allowRead;
+      return readSlides(files);
+    });
     const responsePromise = fetch(`${daemonUrl}/api/projects/${projectId}/export/image`, {
       method: 'POST',
       headers: {
@@ -334,7 +342,7 @@ describe('od export run-scoped project authority', () => {
       body: JSON.stringify({ fileName: 'index.html' }),
     });
     await invoked;
-    const settlementObserved = rendererPromise.then(() => undefined);
+    await writeFile(rendererBlockingFile, png);
     settleRenderer({
       ok: true,
       slideFiles: [rendererBlockingFile],
@@ -342,16 +350,16 @@ describe('od export run-scoped project authority', () => {
       height: 1,
       mode: 'page',
     });
-    await settlementObserved;
-
     try {
+      await vi.waitFor(() => expect(pendingRead).toHaveBeenCalledOnce());
       // Then: the renderer-only URL is already unusable before the route can finish its response.
       expect(lastRendererAssetUrl).not.toBe('');
       const revokedAssetResponse = await fetch(lastRendererAssetUrl);
       expect(revokedAssetResponse.status).toBe(404);
     } finally {
       pendingRenderer = null;
-      await writeFile(rendererBlockingFile, png);
+      releaseRead();
+      pendingRead.mockRestore();
     }
     const response = await responsePromise;
     const body = Buffer.from(await response.arrayBuffer());

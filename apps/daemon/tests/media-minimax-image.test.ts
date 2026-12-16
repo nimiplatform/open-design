@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateMedia } from '../src/media/index.js';
+import { setupMediaAdapter } from './media/adapter-fixture.js';
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2uoAAAAASUVORK5CYII=';
 const TEST_MINIMAX_DEFAULT_BASE_URL = 'https://api.minimax.io';
@@ -13,52 +14,21 @@ describe('minimax image generation', () => {
   let root: string;
   let projectRoot: string;
   let projectsRoot: string;
-  const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
-  const originalDataDir = process.env.OD_DATA_DIR;
-  const originalMinimaxApiKey = process.env.OD_MINIMAX_API_KEY;
-  const originalImageBaseUrl = process.env.OD_MINIMAX_IMAGE_BASE_URL;
-  const originalMediaModelAliases = process.env.OD_MEDIA_MODEL_ALIASES;
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'od-minimax-image-'));
     projectRoot = path.join(root, 'project-root');
     projectsRoot = path.join(projectRoot, '.od', 'projects');
     await mkdir(projectsRoot, { recursive: true });
-    delete process.env.OD_MEDIA_CONFIG_DIR;
-    delete process.env.OD_DATA_DIR;
-    delete process.env.OD_MINIMAX_IMAGE_BASE_URL;
-    delete process.env.OD_MEDIA_MODEL_ALIASES;
-    process.env.OD_MINIMAX_API_KEY = 'minimax-test-key';
+    const cleanup = setupMediaAdapter(projectRoot, [
+      { provider: 'minimax', surface: 'image', ids: ['minimax-image-01'] },
+    ]);
+    vi.stubEnv('OD_MINIMAX_IMAGE_BASE_URL', undefined);
+    vi.stubEnv('OD_MINIMAX_API_KEY', 'minimax-test-key');
+    return cleanup;
   });
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
-    if (originalMinimaxApiKey == null) {
-      delete process.env.OD_MINIMAX_API_KEY;
-    } else {
-      process.env.OD_MINIMAX_API_KEY = originalMinimaxApiKey;
-    }
-    if (originalMediaConfigDir == null) {
-      delete process.env.OD_MEDIA_CONFIG_DIR;
-    } else {
-      process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
-    }
-    if (originalDataDir == null) {
-      delete process.env.OD_DATA_DIR;
-    } else {
-      process.env.OD_DATA_DIR = originalDataDir;
-    }
-    if (originalImageBaseUrl == null) {
-      delete process.env.OD_MINIMAX_IMAGE_BASE_URL;
-    } else {
-      process.env.OD_MINIMAX_IMAGE_BASE_URL = originalImageBaseUrl;
-    }
-    if (originalMediaModelAliases == null) {
-      delete process.env.OD_MEDIA_MODEL_ALIASES;
-    } else {
-      process.env.OD_MEDIA_MODEL_ALIASES = originalMediaModelAliases;
-    }
     await rm(root, { recursive: true, force: true });
   });
 

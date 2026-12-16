@@ -184,6 +184,12 @@ describe('readCodexRolloutFirstCall', () => {
         db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, archived INTEGER NOT NULL)');
         db.prepare('INSERT INTO threads VALUES (?, ?, 1)').run(sid, archivedPath);
       } finally { db.close(); }
+      // Windows projects the read-only attribute into the private-mode check.
+      if (process.platform === 'win32') {
+        chmodSync(archive, 0o500);
+        chmodSync(path.join(home, 'state_5.sqlite'), 0o400);
+        chmodSync(archivedPath, 0o400);
+      }
       expect((await readCodexRolloutFirstCall({ codexHome: home, sessionId: sid }))?.first_call_input_tokens).toBe(13342);
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
@@ -216,6 +222,11 @@ describe('readCodexRolloutFirstCall', () => {
           db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, archived INTEGER NOT NULL)');
           db.prepare('INSERT INTO threads VALUES (?, ?, 1)').run(sid, indexedPath);
         } finally { db.close(); }
+        if (process.platform === 'win32') {
+          chmodSync(archive, 0o500);
+          chmodSync(path.join(home, 'state_5.sqlite'), 0o400);
+          if (scenario !== 'writable file') chmodSync(scenario === 'symlink' ? target : indexedPath, 0o400);
+        }
         expect(await readCodexRolloutFirstCall({ codexHome: home, sessionId: sid })).toBeNull();
       } finally { rmSync(home, { recursive: true, force: true }); }
     },

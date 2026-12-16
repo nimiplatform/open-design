@@ -5,43 +5,47 @@ import {
   MEDIA_PROVIDERS,
   canonicalMediaModelId,
   findMediaModel,
+  modelsForSurface,
 } from '../../src/media/models.js';
 
-describe('image model defaults', () => {
-  it('uses Vela as the only default image route', () => {
-    expect(IMAGE_MODELS.filter((model) => model.default).map((model) => model.id)).toEqual([
-      'vela/gpt-image-2',
+describe('media model catalog', () => {
+  it('offers only Nimi for image generation and editing', () => {
+    expect(IMAGE_MODELS).toEqual([
+      expect.objectContaining({ id: 'image.generate', provider: 'nimi', caps: ['t2i', 'i2i'], default: true }),
     ]);
-    expect(MEDIA_PROVIDERS.some((provider) => provider.id === 'codex')).toBe(false);
-    expect(IMAGE_MODELS.some((model) => model.provider === 'codex')).toBe(false);
+    expect(findMediaModel('image.generate')).toEqual(IMAGE_MODELS[0]);
   });
 
-  it('migrates the removed Codex image model id to Vela', () => {
+  it('keeps the Codex metadata migration without enabling the old cloud route', () => {
     expect(canonicalMediaModelId('codex-gpt-image-2')).toBe('vela/gpt-image-2');
+    expect(findMediaModel('codex-gpt-image-2')).toBeNull();
+    expect(findMediaModel('vela/gpt-image-2')).toBeNull();
   });
 
-  it('preserves explicit OpenAI BYOK model selection', () => {
+  it('does not register an explicit OpenAI BYOK selection', () => {
     expect(canonicalMediaModelId('gpt-image-2')).toBe('gpt-image-2');
-    expect(findMediaModel('gpt-image-2')?.provider).toBe('openai');
+    expect(findMediaModel('gpt-image-2')).toBeNull();
   });
 
-  it('registers all nine OpenDesign Cloud (Vela) image models', () => {
-    const velaImageIds = IMAGE_MODELS
-      .filter((model) => model.provider === 'vela')
-      .map((model) => model.id);
-    expect(velaImageIds).toEqual(
-      expect.arrayContaining([
-        'vela/gpt-image-2',
-        'vela/gpt-image-2.6-flare',
-        'vela/gpt-image-2.6-sunburst',
-        'vela/nano-banana-2',
-        'vela/nano-banana-2-lite',
-        'vela/seedream-5.0',
-        'vela/seedream-5.0-flash',
-        'vela/seedream-5.0-pro',
-        'vela/seedream-5.5',
-      ]),
-    );
-    expect(velaImageIds).toHaveLength(9);
+  it('keeps local HyperFrames in video and each Nimi audio model in its own slot', () => {
+    expect(modelsForSurface('video')).toEqual([
+      expect.objectContaining({ id: 'video.generate', provider: 'nimi', caps: ['t2v', 'i2v'], default: true }),
+      expect.objectContaining({ id: 'hyperframes-html', provider: 'hyperframes', caps: ['t2v'] }),
+    ]);
+    expect(modelsForSurface('audio', 'speech')).toEqual([
+      expect.objectContaining({ id: 'audio.synthesize', provider: 'nimi', caps: ['tts'], default: true }),
+    ]);
+    expect(modelsForSurface('audio', 'music')).toEqual([
+      expect.objectContaining({ id: 'music.generate', provider: 'nimi', caps: ['music'], default: true }),
+    ]);
+    expect(modelsForSurface('audio', 'sfx')).toEqual([
+      expect.objectContaining({ id: 'audio.sound_effect.generate', provider: 'nimi', caps: ['sfx'], default: true }),
+    ]);
+  });
+
+  it('exposes only Tavily for user credentials', () => {
+    expect(MEDIA_PROVIDERS.map(({ id }) => id).sort()).toEqual(['hyperframes', 'nimi', 'tavily']);
+    expect(MEDIA_PROVIDERS.filter((p) => p.credentialsRequired !== false).map((p) => p.id)).toEqual(['tavily']);
+    expect(MEDIA_PROVIDERS.filter((p) => p.settingsVisible !== false).map((p) => p.id)).toEqual(['tavily']);
   });
 });

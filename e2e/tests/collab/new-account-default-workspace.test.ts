@@ -1,6 +1,7 @@
 // @vitest-environment node
 
-import { chmod, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
+import { makeNodeFixtureExecutable } from '@/node-fixture';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 
@@ -69,8 +70,7 @@ process.exit(1);
 `,
     'utf8',
   );
-  await chmod(path, 0o755);
-  return path;
+  return makeNodeFixtureExecutable(path);
 }
 
 describe('new account default workspace bootstrap', () => {

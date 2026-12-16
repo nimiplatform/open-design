@@ -43,7 +43,8 @@
 
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -159,7 +160,7 @@ async function writeRecoveringClaude(
   const subagentErrorField = opts.withSubagentError
     ? `\n        error: 'unknown',`
     : '';
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 function w(s) { fs.writeSync(1, s); }
 if (process.argv.includes('--version')) { w('claude-code 1.0.0-sidechain-error-test\\n'); process.exit(0); }
@@ -207,9 +208,7 @@ w(JSON.stringify({
   duration_ms: 1000,
 }) + '\\n');
 setTimeout(() => process.exit(0), 30);
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 async function putConfig(url: string, patch: Record<string, unknown>): Promise<void> {

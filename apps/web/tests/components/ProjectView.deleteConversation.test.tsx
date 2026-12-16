@@ -203,6 +203,14 @@ function renderProjectView(onProjectsRefresh: () => void) {
 }
 
 describe('ProjectView conversation delete', () => {
+  // The callback mounts before the workspace has resolved write access.
+  async function waitForDeleteAccess() {
+    await waitFor(() => {
+      expect(chatPaneProps.onDeleteConversation).toBeDefined();
+      expect(chatPaneProps.viewerOnly).toBe(false);
+    });
+  }
+
   beforeEach(() => {
     listProjectRuns.mockResolvedValue([]);
   });
@@ -252,12 +260,7 @@ describe('ProjectView conversation delete', () => {
 
     renderProjectView(onProjectsRefresh);
 
-    // ChatPane can expose its callback before workspace scope settles.
-    // Wait for the real permission state to permit deletion as well.
-    await waitFor(() => {
-      expect(chatPaneProps.onDeleteConversation).toBeDefined();
-      expect(chatPaneProps.viewerOnly).toBe(false);
-    });
+    await waitForDeleteAccess();
 
     await act(async () => {
       await chatPaneProps.onDeleteConversation!('conv-1');
@@ -290,7 +293,7 @@ describe('ProjectView conversation delete', () => {
 
     renderProjectView(onProjectsRefresh);
 
-    await waitFor(() => expect(chatPaneProps.onDeleteConversation).toBeDefined());
+    await waitForDeleteAccess();
 
     await act(async () => {
       await chatPaneProps.onDeleteConversation!('conv-1');
@@ -320,7 +323,7 @@ describe('ProjectView conversation delete', () => {
 
     renderProjectView(vi.fn());
 
-    await waitFor(() => expect(chatPaneProps.onDeleteConversation).toBeDefined());
+    await waitForDeleteAccess();
     await waitFor(() => expect(chatPaneProps.activeConversationId).toBe('conv-1'));
 
     await act(async () => {
@@ -349,7 +352,7 @@ describe('ProjectView conversation delete', () => {
 
     renderProjectView(vi.fn());
 
-    await waitFor(() => expect(chatPaneProps.onDeleteConversation).toBeDefined());
+    await waitForDeleteAccess();
     await waitFor(() => expect(chatPaneProps.activeConversationId).toBe('conv-1'));
 
     await act(async () => {

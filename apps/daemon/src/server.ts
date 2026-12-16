@@ -5310,7 +5310,7 @@ export async function startServer({
       const sub = subscribeFileEvents(PROJECTS_DIR, projectId, (evt) => {
         if (evt.type === 'file-changed') onChange();
       }, { metadata: watchProject?.metadata });
-      return { unsubscribe: () => sub.unsubscribe() };
+      return sub;
     },
     onError: (error) => console.warn('[od] collab publish watcher error:', error),
   });
@@ -10074,10 +10074,11 @@ export async function startServer({
       } else {
         source = typeof body.source === 'string' ? body.source : '';
         if (!source) return res.status(400).json({ error: 'source is required' });
-        const looksAbsolute = source.startsWith('/') || source.startsWith('./') || source.startsWith('~');
+        const looksLocal = source.startsWith('/') || source.startsWith('./') || source.startsWith('~')
+          || (process.platform === 'win32' && (/^[A-Za-z]:[\\/]/.test(source) || source.startsWith('.\\')));
         const looksGithub = source.startsWith('github:');
         const looksHttps = /^https:\/\//i.test(source);
-        if (!looksAbsolute && !looksGithub && !looksHttps) {
+        if (!looksLocal && !looksGithub && !looksHttps) {
           const { resolvePluginInMarketplaces } = await import('./plugins/marketplaces.js');
           let lookupName = source;
           const lockfile = await readPluginLockfile(PLUGIN_LOCKFILE_PATH);
@@ -16552,6 +16553,11 @@ export async function startServer({
       trackingSubstantiveOutput = true;
       acpSession = attachPiRpcSession({
         child,
+        ...(process.platform === 'win32' ? {
+          terminateTree: (onChildSignal?: () => void) => beginAcpAttemptTermination(
+            'pi_terminal', { onChildSignal },
+          ),
+        } : {}),
         prompt: composed,
         cwd: effectiveCwd,
         model: safeModel,

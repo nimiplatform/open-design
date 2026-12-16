@@ -1,7 +1,8 @@
 import type { ChatRunCreateResponse, ProjectResponse, UserSubmissionReceipt } from '@open-design/contracts';
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1063,7 +1064,7 @@ async function restoreAppConfig(url: string, config: Record<string, unknown>): P
 
 async function writeFakeOpencode(dir: string): Promise<string> {
   const bin = path.join(dir, 'opencode');
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 if (process.argv.includes('--version')) {
   console.log('opencode 0.0.0');
   process.exit(0);
@@ -1079,9 +1080,7 @@ if (process.argv[2] === 'run') {
 } else {
   process.exit(0);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 function delay(ms: number): Promise<void> {

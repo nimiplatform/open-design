@@ -1,13 +1,18 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
+import fs, { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getProjectFileVersionRootStats } from '../src/project-file-versions.js';
 import { projectFileWriteTestHooks } from '../src/projects.js';
 import { snapshotAiHtmlVersionsForRun } from '../src/run-html-version-snapshots.js';
 import { startServer } from '../src/server.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...original, writeFile: vi.fn(original.writeFile) };
+});
 
 describe('project file version routes', () => {
   let server: http.Server;
@@ -415,7 +420,16 @@ describe('project file version routes', () => {
     await writeProjectFile(projectId, 'brand.html', '<html><body>new</body></html>');
 
     const stats = await getProjectFileVersionRootStats(projectsRoot(), projectId, 'brand.html');
-    await fs.chmod(stats.root, 0o555);
+    // chmod cannot deny a directory write on Windows or under a privileged
+    // test user. Fail only the checkpoint write, after the real restore.
+    const deniedWrites: string[] = [];
+    vi.mocked(writeFile).mockImplementation(async (file, data, options) => {
+      if (typeof file === 'string' && path.dirname(file) === stats.root && file.endsWith('.html')) {
+        deniedWrites.push(file);
+        throw Object.assign(new Error('checkpoint write denied'), { code: 'EACCES' });
+      }
+      return fs.writeFile(file, data, options);
+    });
     try {
       const restoreResponse = await fetch(
         `${baseUrl}/api/projects/${projectId}/files/brand.html/versions/${created.version.id}/restore`,
@@ -428,6 +442,7 @@ describe('project file version routes', () => {
         versionWarning?: { code: string; message: string };
       };
       expect(restored.file.name).toBe('brand.html');
+      expect(deniedWrites).toHaveLength(1);
       expect(restored.version).toBeNull();
       expect(restored.versionWarning).toMatchObject({
         code: 'PROJECT_FILE_VERSION_CAPTURE_FAILED',
@@ -437,7 +452,7 @@ describe('project file version routes', () => {
       expect(rawResponse.status).toBe(200);
       expect(await rawResponse.text()).toBe('<html><body>old</body></html>');
     } finally {
-      await fs.chmod(stats.root, 0o755).catch(() => {});
+      vi.mocked(writeFile).mockReset();
     }
   });
 

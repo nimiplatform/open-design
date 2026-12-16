@@ -7,7 +7,7 @@ import { DiagnosticOutbox } from '../src/storage/diagnostic-outbox.js';
 import { createDiagnosticRunObserver, diagnosticFaultFromRun } from '../src/services/diagnostic-faults.js';
 
 const cleanup: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const fn of cleanup.splice(0)) await fn(); });
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'od-auto-'));
   let consent = true; let failCompletion = false; const calls: Array<{ path: string; body: any }> = [];

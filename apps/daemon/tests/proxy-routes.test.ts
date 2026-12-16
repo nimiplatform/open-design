@@ -1,22 +1,84 @@
 import type http from 'node:http';
+import { promises as dnsPromises } from 'node:dns';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import * as platform from '@open-design/platform';
+import * as designHost from '../src/nimi-host-client.js';
 import { startServer } from '../src/server.js';
-import { AIHUBMIX_APP_CODE } from '../src/integrations/aihubmix.js';
+import { proxyDispatcherRequestInit, testProviderConnection } from '../src/connectionTest.js';
+import { appendVersionedApiPath, callFinalizeProviderWithRetry } from '../src/design/finalize-design.js';
+import { BYOK_AIHUBMIX_TOOLS, BYOK_SENSEAUDIO_TOOLS, executeGenerateImage } from '../src/byok-tools.js';
+import {
+  AIHUBMIX_APP_CODE,
+  aihubmixAppCodeHeader,
+  aihubmixOriginFromBase,
+  classifyAIHubMixModel,
+} from '../src/integrations/aihubmix.js';
+import { googleStreamGenerateContentUrl } from '../src/integrations/google-models.js';
+import { listElevenLabsVoiceOptions } from '../src/integrations/elevenlabs-voices.js';
 
 type FetchInput = Parameters<typeof fetch>[0];
 type FetchInit = Parameters<typeof fetch>[1];
 
+// The Nimi App removes the streaming gateway in both standalone and
+// supervised processes. Keep upstream-only scenarios identifiable by title.
+// The HTTP rejection checks below always run, even if a handler reappears.
+const manifest = new URL('../../../nimi.app.yaml', import.meta.url);
+const isNimiApp = existsSync(manifest) && readFileSync(manifest, 'utf8')
+  .split(/\r?\n/).includes('app_id: io.github.nimiplatform.open-design');
+
+const providers = [
+  { provider: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-test' },
+  { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-test' },
+  { provider: 'azure', baseUrl: 'https://resource.openai.azure.com', model: 'deployment-one' },
+  { provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.0-flash' },
+  { provider: 'ollama', baseUrl: 'https://ollama.example.com', model: 'llama3' },
+  { provider: 'senseaudio', baseUrl: 'https://api.senseaudio.cn', model: 'senseaudio-s2' },
+  { provider: 'aihubmix', baseUrl: 'https://aihubmix.com/v1', model: 'gpt-4o' },
+] as const;
+
+const finalizeInput = {
+  apiKey: 'sk-test',
+  model: 'm',
+  maxTokens: 1234,
+  systemPrompt: 'be brief',
+  userPrompt: 'hello',
+};
+
+const imageContext = {
+  projectRoot: process.env.OD_DATA_DIR!,
+  projectsRoot: path.join(process.env.OD_DATA_DIR!, 'projects'),
+  projectId: 'test-project',
+  upstreamApiKey: 'sa-test',
+  upstreamBaseUrl: 'https://api.senseaudio.cn',
+};
+
+function mockAzureTokenRetry() {
+  const fetchMock = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({
+      error: {
+        message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+        type: 'invalid_request_error',
+        param: 'max_tokens',
+        code: 'unsupported_parameter',
+      },
+    }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
 describe('API proxy routes', () => {
   const realFetch = globalThis.fetch;
-  const originalMediaConfigDir = process.env.OD_MEDIA_CONFIG_DIR;
   let server: http.Server;
   let baseUrl: string;
 
   beforeAll(async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected startup request')));
+    vi.spyOn(dnsPromises, 'lookup').mockRejectedValue(new Error('Unexpected startup DNS lookup'));
     const started = await startServer({ port: 0, returnServer: true }) as {
       url: string;
       server: http.Server;
@@ -25,18 +87,111 @@ describe('API proxy routes', () => {
     server = started.server;
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected outbound request')));
+    vi.spyOn(dnsPromises, 'lookup').mockImplementation((async () => [
+      { address: '203.0.113.10', family: 4 },
+    ]) as unknown as typeof dnsPromises.lookup);
+    vi.spyOn(platform, 'resolveSystemProxyEnv').mockReturnValue({});
+    for (const key of [
+      'OD_TAVILY_API_KEY', 'TAVILY_API_KEY', 'OD_ELEVENLABS_API_KEY', 'ELEVENLABS_API_KEY',
+      'OD_ALLOWED_INTERNAL_HOSTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+      ...(process.platform === 'win32' ? [] : ['http_proxy', 'https_proxy', 'all_proxy']),
+    ]) vi.stubEnv(key, undefined);
   });
 
-  afterEach(async () => {
-    if (originalMediaConfigDir == null) delete process.env.OD_MEDIA_CONFIG_DIR;
-    else process.env.OD_MEDIA_CONFIG_DIR = originalMediaConfigDir;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-  it('converts OpenAI-compatible CRLF SSE chunks into proxy delta/end events', async () => {
+  it.each(providers)('rejects the retired $provider streaming route without side effects', async ({
+    provider, baseUrl: providerUrl, model,
+  }) => {
+    const projectId = `retired-proxy-${provider}`;
+    const created = await realFetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: projectId, name: projectId }),
+    });
+    expect(created.status).toBe(200);
+
+    const projectState = async () => {
+      const state: unknown[] = [];
+      for (const route of [
+        `/api/projects/${projectId}/files`,
+        `/api/projects/${projectId}/conversations`,
+        `/api/projects/${projectId}/media/tasks?includeDone=1`,
+        `/api/runs?projectId=${projectId}`,
+      ]) {
+        const result = await realFetch(baseUrl + route);
+        expect(result.status, route).toBe(200);
+        state.push(await result.json());
+      }
+      return state;
+    };
+
+    const before = await projectState();
+    vi.mocked(dnsPromises.lookup).mockClear();
+    const upstream = vi.fn().mockRejectedValue(new Error('Unexpected provider request'));
+    vi.stubGlobal('fetch', upstream);
+    const host = vi.spyOn(designHost, 'callDesignHost').mockRejectedValue(new Error('Unexpected host request'));
+    const valid = {
+      projectId,
+      baseUrl: providerUrl,
+      model,
+      apiKey: 'sk-legacy-fixture',
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const route = `/api/proxy/${provider}/stream`;
+    for (const [scenario, body] of [
+      ['valid', valid],
+      ['disabled', { ...valid, reasoningExecution: { mode: 'disabled' } }],
+      ['tool request', { ...valid, messages: [{ role: 'user', content: 'generate_image: draw a cat' }] }],
+      ...(provider === 'aihubmix' ? [
+        ['Anthropic wire', { ...valid, model: 'claude-opus-4-8' }],
+        ['Gemini wire', { ...valid, model: 'gemini-2.0-flash' }],
+      ] as const : []),
+      ['missing key', { ...valid, apiKey: undefined }],
+      ['missing model', { ...valid, model: undefined }],
+      ['missing project', { ...valid, projectId: undefined }],
+      ['unsafe project', { ...valid, projectId: '../escape' }],
+      ['metadata host', { ...valid, baseUrl: 'http://169.254.169.254/latest/meta-data' }],
+      ['loopback', { ...valid, baseUrl: 'http://127.0.0.1:11434/v1' }],
+      ['plugin', { ...valid, pluginId: 'sample-plugin' }],
+      ['snapshot', { ...valid, appliedPluginSnapshotId: '00000000-0000-0000-0000-000000000000' }],
+    ] as const) {
+      const res = await realFetch(baseUrl + route, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, scenario).toBe(404);
+      expect(res.headers.get('content-type')).not.toContain('text/event-stream');
+      await expect(res.text()).resolves.not.toContain(valid.apiKey);
+    }
+    expect(dnsPromises.lookup).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+    expect(host).not.toHaveBeenCalled();
+    expect(await projectState()).toEqual(before);
+  });
+
+  it('rejects the retired ElevenLabs voice endpoint without contacting a provider or host', async () => {
+    const upstream = vi.fn().mockRejectedValue(new Error('Unexpected voice request'));
+    vi.stubGlobal('fetch', upstream);
+    const host = vi.spyOn(designHost, 'callDesignHost').mockRejectedValue(new Error('Unexpected voice request'));
+    const res = await realFetch(`${baseUrl}/api/media/providers/elevenlabs/voices?limit=100`);
+    expect(res.status).toBe(404);
+    expect(dnsPromises.lookup).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+    expect(host).not.toHaveBeenCalled();
+  });
+
+  // These cases assert SSE framing performed only by the removed HTTP handlers.
+  it.skipIf(isNimiApp)('converts OpenAI-compatible CRLF SSE chunks into proxy delta/end events', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -71,113 +226,34 @@ describe('API proxy routes', () => {
     );
   });
 
-  it.each([
-    {
-      provider: 'anthropic',
-      path: '/api/proxy/anthropic/stream',
-      body: {
-        baseUrl: 'https://api.anthropic.com',
-        apiKey: 'sk-ant',
-        model: 'claude-test',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: sseResponse('event: message_stop\ndata: {}\n\n'),
-    },
-    {
-      provider: 'openai',
-      path: '/api/proxy/openai/stream',
-      body: {
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-openai',
-        model: 'gpt-test',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: sseResponse('data: [DONE]\n\n'),
-    },
-    {
-      provider: 'azure',
-      path: '/api/proxy/azure/stream',
-      body: {
-        baseUrl: 'https://resource.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'deployment-one',
-        apiVersion: '2024-10-21',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: sseResponse('data: [DONE]\n\n'),
-    },
-    {
-      provider: 'google',
-      path: '/api/proxy/google/stream',
-      body: {
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'google-key',
-        model: 'gemini-2.0-flash',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: sseResponse('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n'),
-    },
-    {
-      provider: 'ollama',
-      path: '/api/proxy/ollama/stream',
-      body: {
-        baseUrl: 'https://ollama.example.com',
-        apiKey: 'ollama-key',
-        model: 'llama3',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: new Response(new TextEncoder().encode('{"done":true}\n'), {
-        status: 200,
-        headers: { 'content-type': 'application/x-ndjson' },
-      }),
-    },
-    {
-      provider: 'senseaudio',
-      path: '/api/proxy/senseaudio/stream',
-      body: {
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sa-key',
-        model: 'senseaudio-s2',
-        projectId: 'test-project',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      response: sseResponse('data: [DONE]\n\n'),
-    },
-  ])('uses the live proxy dispatcher for $provider proxy requests', async ({ path, body, response }) => {
+  it.each(providers)('uses the live proxy dispatcher for $provider connection requests', async ({
+    provider, baseUrl: providerUrl, model,
+  }) => {
     const proxySpy = vi.spyOn(platform, 'resolveSystemProxyEnv').mockReturnValue({
       HTTPS_PROXY: 'http://system-proxy.internal:8443',
       NODE_USE_ENV_PROXY: '1',
     });
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      expect(init?.dispatcher).toBeDefined();
-      return Promise.resolve(response.clone());
-    });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      error: { message: 'unauthorized' },
+    }, { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    try {
-      const res = await realFetch(`${baseUrl}${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+    await expect(testProviderConnection({
+      protocol: provider,
+      baseUrl: providerUrl,
+      apiKey: 'sk-test',
+      model,
+    })).resolves.toMatchObject({ ok: false, kind: 'auth_failed', status: 401 });
 
-      expect(res.status).toBe(200);
-      await res.text();
-      expect(
-        fetchMock.mock.calls.some(
-          ([input, init]) => !String(input).startsWith(baseUrl) && init?.dispatcher,
-        ),
-      ).toBe(true);
-    } finally {
-      proxySpy.mockRestore();
-    }
+    expect(proxySpy).toHaveBeenCalledWith();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]![1]?.dispatcher).toBeDefined();
+    expect(fetchMock.mock.calls[0]![1]?.redirect).toBe('error');
   });
 
   it('uses the live proxy dispatcher for ElevenLabs voice discovery', async () => {
     const configDir = await mkdtemp(path.join(tmpdir(), 'od-elevenlabs-proxy-route-'));
-    process.env.OD_MEDIA_CONFIG_DIR = configDir;
+    vi.stubEnv('OD_MEDIA_CONFIG_DIR', configDir);
     await mkdir(configDir, { recursive: true });
     await writeFile(path.join(configDir, 'media-config.json'), JSON.stringify({
       providers: {
@@ -194,27 +270,28 @@ describe('API proxy routes', () => {
     });
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
       expect(url).toBe('https://elevenlabs-gateway.example.test/v2/voices?page_size=100');
       expect(init?.dispatcher).toBeDefined();
+      expect(init?.headers).toMatchObject({ 'xi-api-key': 'eleven-test-key' });
       return Promise.resolve(Response.json({
         voices: [{ voice_id: 'voice-1', name: 'Rachel' }],
       }));
     });
     vi.stubGlobal('fetch', fetchMock);
 
+    const proxy = proxyDispatcherRequestInit();
     try {
-      const res = await realFetch(`${baseUrl}/api/media/providers/elevenlabs/voices?limit=100`);
-      expect(res.status).toBe(200);
-      await expect(res.json()).resolves.toEqual({
-        voices: [{ voiceId: 'voice-1', name: 'Rachel' }],
-      });
+      await expect(listElevenLabsVoiceOptions(configDir, {
+        limit: 100,
+        requestInit: proxy.requestInit,
+      })).resolves.toEqual([{ voiceId: 'voice-1', name: 'Rachel' }]);
       expect(
         fetchMock.mock.calls.some(
           ([input, init]) => input === 'https://elevenlabs-gateway.example.test/v2/voices?page_size=100' && init?.dispatcher,
         ),
       ).toBe(true);
     } finally {
+      await proxy.close();
       proxySpy.mockRestore();
       await rm(configDir, { recursive: true, force: true });
     }
@@ -222,7 +299,7 @@ describe('API proxy routes', () => {
 
   it('uses the live proxy dispatcher for Tavily research search', async () => {
     const configDir = await mkdtemp(path.join(tmpdir(), 'od-tavily-proxy-route-'));
-    process.env.OD_MEDIA_CONFIG_DIR = configDir;
+    vi.stubEnv('OD_MEDIA_CONFIG_DIR', configDir);
     await mkdir(configDir, { recursive: true });
     await writeFile(path.join(configDir, 'media-config.json'), JSON.stringify({
       providers: {
@@ -287,39 +364,18 @@ describe('API proxy routes', () => {
     }
   });
 
-  it('reports malformed proxy env before sending the start event on Anthropic streams', async () => {
-    const originalHttpProxy = process.env.HTTP_PROXY;
-    const originalHttpsProxy = process.env.HTTPS_PROXY;
-    const originalAllProxy = process.env.ALL_PROXY;
-    process.env.HTTP_PROXY = 'not a valid proxy url';
-    delete process.env.HTTPS_PROXY;
-    delete process.env.ALL_PROXY;
+  it('rejects malformed proxy configuration before making an Anthropic request', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('HTTP_PROXY', 'not a valid proxy url');
 
-    try {
-      const res = await realFetch(`${baseUrl}/api/proxy/anthropic/stream`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          baseUrl: 'https://api.anthropic.com',
-          apiKey: 'sk-ant',
-          model: 'claude-test',
-          messages: [{ role: 'user', content: 'hello' }],
-        }),
-      });
-
-      expect(res.status).toBe(200);
-      const text = await res.text();
-      expect(text).toContain('event: error');
-      expect(text).toContain('INTERNAL_ERROR');
-      expect(text).not.toContain('event: start');
-    } finally {
-      if (originalHttpProxy === undefined) delete process.env.HTTP_PROXY;
-      else process.env.HTTP_PROXY = originalHttpProxy;
-      if (originalHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
-      else process.env.HTTPS_PROXY = originalHttpsProxy;
-      if (originalAllProxy === undefined) delete process.env.ALL_PROXY;
-      else process.env.ALL_PROXY = originalAllProxy;
-    }
+    await expect(testProviderConnection({
+      protocol: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant',
+      model: 'claude-test',
+    })).resolves.toMatchObject({ ok: false, kind: 'unknown' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   // Regression: appendVersionedApiPath needs to thread three shapes:
@@ -350,33 +406,11 @@ describe('API proxy routes', () => {
       'https://api.openai.com/',
       'https://api.openai.com/v1/chat/completions',
     ],
-  ])('routes OpenAI baseUrl %s to %s', async (input, expected) => {
-    const fetchMock = vi.fn((req: FetchInput, init?: FetchInit) => {
-      const url = String(req);
-      if (url.startsWith(baseUrl)) return realFetch(req, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: input,
-        apiKey: 'sk-test',
-        model: 'm',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-
-    expect(String(fetchMock.mock.calls[0]![0])).toBe(expected);
+  ])('routes OpenAI baseUrl %s to %s', (input, expected) => {
+    expect(appendVersionedApiPath(input, '/chat/completions')).toBe(expected);
   });
 
-  // The Anthropic proxy goes through the same `appendVersionedApiPath`
-  // helper, but its preset table includes Anthropic-compatible gateways
-  // mounted at non-versioned sub-paths (DeepSeek `/anthropic`, MiniMax
-  // `/anthropic`, MiMo `/anthropic`). Those still need the `/v1`
-  // injection, otherwise upstream returns 404 on `.../anthropic/messages`.
+  // Anthropic-compatible gateways may include a non-versioned subpath.
   it.each([
     [
       'https://api.anthropic.com',
@@ -402,81 +436,53 @@ describe('API proxy routes', () => {
       'https://proxy.example.test/custom/anthropic/v1/',
       'https://proxy.example.test/custom/anthropic/v1/messages',
     ],
-  ])('routes Anthropic baseUrl %s to %s', async (input, expected) => {
-    const fetchMock = vi.fn((req: FetchInput, init?: FetchInit) => {
-      const url = String(req);
-      if (url.startsWith(baseUrl)) return realFetch(req, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/anthropic/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: input,
-        apiKey: 'sk-test',
-        model: 'm',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-
-    expect(String(fetchMock.mock.calls[0]![0])).toBe(expected);
+  ])('routes Anthropic baseUrl %s to %s', (input, expected) => {
+    expect(appendVersionedApiPath(input, '/messages')).toBe(expected);
   });
 
   it('allows loopback API base URLs for local OpenAI-compatible providers', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'llama-local' }] }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'http://localhost:11434/v1',
-        apiKey: 'sk-local',
-        model: 'llama-local',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const result = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://localhost:11434/v1',
+      apiKey: 'sk-local',
+      model: 'llama-local',
     });
 
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toContain('event: end');
+    expect(result).toMatchObject({ ok: true, kind: 'success' });
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:11434/v1/chat/completions',
       expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer sk-local' }),
+        headers: expect.objectContaining({ authorization: 'Bearer sk-local' }),
         redirect: 'error',
       }),
     );
   });
 
   it('allows IPv4-mapped loopback API base URLs for local OpenAI-compatible providers', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'llama-local' }] }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'ok' } }] }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'http://[::ffff:127.0.0.1]:11434/v1',
-        apiKey: 'sk-local',
-        model: 'llama-local',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const result = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://[::ffff:127.0.0.1]:11434/v1',
+      apiKey: 'sk-local',
+      model: 'llama-local',
     });
 
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toContain('event: end');
-    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+    expect(result).toMatchObject({ ok: true, kind: 'success' });
+    expect(fetchMock).toHaveBeenCalledWith(
       'http://[::ffff:7f00:1]:11434/v1/chat/completions',
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer sk-local' }),
+        redirect: 'error',
+      }),
     );
   });
 
@@ -484,19 +490,12 @@ describe('API proxy routes', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'http://192.168.1.50:11434/v1',
-        apiKey: 'sk-private',
-        model: 'private-model',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-
-    expect(res.status).toBe(403);
-    await expect(res.text()).resolves.toContain('Internal IPs blocked');
+    await expect(testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'http://192.168.1.50:11434/v1',
+      apiKey: 'sk-private',
+      model: 'private-model',
+    })).resolves.toMatchObject({ ok: false, kind: 'forbidden', detail: 'Internal IPs blocked' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -513,23 +512,16 @@ describe('API proxy routes', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: privateBaseUrl,
-        apiKey: 'sk-private',
-        model: 'private-model',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-
-    expect(res.status).toBe(403);
-    await expect(res.text()).resolves.toContain('Internal IPs blocked');
+    await expect(testProviderConnection({
+      protocol: 'openai',
+      baseUrl: privateBaseUrl,
+      apiKey: 'sk-private',
+      model: 'private-model',
+    })).resolves.toMatchObject({ ok: false, kind: 'forbidden', detail: 'Internal IPs blocked' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('surfaces OpenAI-compatible in-stream error frames', async () => {
+  it.skipIf(isNimiApp)('surfaces OpenAI-compatible in-stream error frames', async () => {
     vi.stubGlobal('fetch', vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -550,24 +542,18 @@ describe('API proxy routes', () => {
     await expect(res.text()).resolves.toContain('Provider error: bad model');
   });
 
+  // The non-streaming adapters below preserve the deployment, version and
+  // token parameter rules. Azure's retry path lives in the connection probe.
   it('uses Azure deployment URLs and api-key auth', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'deployment-one',
-        apiVersion: '2024-10-21',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'azure',
+      baseUrl: 'https://resource.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'deployment-one',
+      apiVersion: '2024-10-21',
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
@@ -579,198 +565,109 @@ describe('API proxy routes', () => {
   });
 
   it('retries Azure OpenAI-compatible v1 alias requests with max_completion_tokens when max_tokens is rejected', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      if ('max_tokens' in body) {
-        return Promise.resolve(new Response(
-          JSON.stringify({
-            error: {
-              message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
-              type: 'invalid_request_error',
-              param: 'max_tokens',
-              code: 'unsupported_parameter',
-            },
-          }),
-          {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          },
-        ));
-      }
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = mockAzureTokenRetry();
 
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'prod',
-        apiVersion: '',
-        maxTokens: 1234,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const result = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'prod',
+      apiVersion: '',
     });
+    expect(result).toMatchObject({ ok: true, kind: 'success' });
 
-    const upstreamCalls = fetchMock.mock.calls.filter(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstreamCalls = fetchMock.mock.calls;
     expect(upstreamCalls).toHaveLength(2);
     const firstBody = JSON.parse(String(upstreamCalls[0]![1]?.body));
     const secondBody = JSON.parse(String(upstreamCalls[1]![1]?.body));
     expect(firstBody).toMatchObject({
       model: 'prod',
-      messages: [{ role: 'user', content: 'hello' }],
-      max_tokens: 1234,
-      stream: true,
+      messages: [{ role: 'user', content: 'Reply with only: ok' }],
+      max_tokens: 100,
+      stream: false,
     });
     expect(firstBody).not.toHaveProperty('max_completion_tokens');
     expect(secondBody).toMatchObject({
       model: 'prod',
-      messages: [{ role: 'user', content: 'hello' }],
-      max_completion_tokens: 1234,
-      stream: true,
+      messages: [{ role: 'user', content: 'Reply with only: ok' }],
+      max_completion_tokens: 100,
+      stream: false,
     });
     expect(secondBody).not.toHaveProperty('max_tokens');
   });
 
   it('retries Azure-hosted OpenAI protocol alias requests when max_tokens is rejected', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      if ('max_tokens' in body) {
-        return Promise.resolve(new Response(
-          JSON.stringify({
-            error: {
-              message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
-              type: 'invalid_request_error',
-              param: 'max_tokens',
-              code: 'unsupported_parameter',
-            },
-          }),
-          { status: 400, headers: { 'content-type': 'application/json' } },
-        ));
-      }
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = mockAzureTokenRetry();
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'gpt-chat-latest',
-        maxTokens: 1234,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const result = await testProviderConnection({
+      protocol: 'openai',
+      baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'gpt-chat-latest',
     });
+    expect(result).toMatchObject({ ok: true, kind: 'success' });
 
-    await expect(res.text()).resolves.toContain('event: end');
-    const upstreamCalls = fetchMock.mock.calls.filter(
-      ([input]) => !String(input).startsWith(baseUrl),
-    );
+    const upstreamCalls = fetchMock.mock.calls;
     expect(upstreamCalls).toHaveLength(2);
     expect(String(upstreamCalls[0]![0])).toBe(
       'https://resource.services.ai.azure.com/api/projects/project/openai/v1/chat/completions',
     );
     expect(upstreamCalls[0]![1]?.headers).toMatchObject({
-      Authorization: 'Bearer azure-key',
+      authorization: 'Bearer azure-key',
     });
     const firstBody = JSON.parse(String(upstreamCalls[0]![1]?.body));
     const secondBody = JSON.parse(String(upstreamCalls[1]![1]?.body));
     expect(firstBody).toMatchObject({
       model: 'gpt-chat-latest',
-      max_tokens: 1234,
-      stream: true,
+      max_tokens: 100,
+      stream: false,
     });
     expect(secondBody).toMatchObject({
       model: 'gpt-chat-latest',
-      max_completion_tokens: 1234,
-      stream: true,
+      max_completion_tokens: 100,
+      stream: false,
     });
     expect(secondBody).not.toHaveProperty('max_tokens');
   });
 
   it('retries Azure deployment-mode requests with max_completion_tokens when max_tokens is rejected', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      if ('max_tokens' in body) {
-        return Promise.resolve(new Response(
-          JSON.stringify({
-            error: {
-              message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
-              type: 'invalid_request_error',
-              param: 'max_tokens',
-              code: 'unsupported_parameter',
-            },
-          }),
-          {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          },
-        ));
-      }
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = mockAzureTokenRetry();
 
-    const res = await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'prod',
-        apiVersion: '',
-        maxTokens: 1234,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const result = await testProviderConnection({
+      protocol: 'azure',
+      baseUrl: 'https://resource.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'prod',
+      apiVersion: '',
     });
+    expect(result).toMatchObject({ ok: true, kind: 'success' });
 
-    await expect(res.text()).resolves.toContain('event: end');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const firstBody = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
     const secondBody = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body));
-    expect(firstBody).toMatchObject({ max_tokens: 1234, stream: true });
+    expect(firstBody).toMatchObject({ max_tokens: 100, stream: false });
     expect(firstBody).not.toHaveProperty('max_completion_tokens');
-    expect(secondBody).toMatchObject({ max_completion_tokens: 1234, stream: true });
+    expect(secondBody).toMatchObject({ max_completion_tokens: 100, stream: false });
     expect(secondBody).not.toHaveProperty('max_tokens');
   });
 
   it('keeps max_tokens for legacy OpenAI-compatible chat-completions payloads', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-test',
-        model: 'gpt-4o',
-        maxTokens: 4321,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-4o',
+      maxTokens: 4321,
+      fetchImpl: fetchMock,
     });
 
     const [, upstreamInit] = fetchMock.mock.calls[0]!;
     expect(JSON.parse(String(upstreamInit?.body))).toMatchObject({
       model: 'gpt-4o',
       max_tokens: 4321,
-      stream: true,
+      stream: false,
     });
     expect(JSON.parse(String(upstreamInit?.body))).not.toHaveProperty(
       'max_completion_tokens',
@@ -778,23 +675,15 @@ describe('API proxy routes', () => {
   });
 
   it('keeps max_tokens for DeepSeek-style OpenAI-compatible hosts', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.deepseek.com',
-        apiKey: 'sk-test',
-        model: 'deepseek-chat',
-        maxTokens: 2222,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'openai',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'sk-test',
+      model: 'deepseek-chat',
+      maxTokens: 2222,
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
@@ -802,7 +691,7 @@ describe('API proxy routes', () => {
     expect(JSON.parse(String(upstreamInit?.body))).toMatchObject({
       model: 'deepseek-chat',
       max_tokens: 2222,
-      stream: true,
+      stream: false,
     });
     expect(JSON.parse(String(upstreamInit?.body))).not.toHaveProperty(
       'max_completion_tokens',
@@ -810,31 +699,23 @@ describe('API proxy routes', () => {
   });
 
   it('keeps max_tokens for Azure gpt-4o deployment chat-completions payloads', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'gpt-4o',
-        apiVersion: '',
-        maxTokens: 3333,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'azure',
+      baseUrl: 'https://resource.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'gpt-4o',
+      apiVersion: '',
+      maxTokens: 3333,
+      fetchImpl: fetchMock,
     });
 
     const [, upstreamInit] = fetchMock.mock.calls[0]!;
     expect(JSON.parse(String(upstreamInit?.body))).toMatchObject({
-      messages: [{ role: 'user', content: 'hello' }],
+      messages: [{ role: 'system', content: 'be brief' }, { role: 'user', content: 'hello' }],
       max_tokens: 3333,
-      stream: true,
+      stream: false,
     });
     expect(JSON.parse(String(upstreamInit?.body))).not.toHaveProperty(
       'max_completion_tokens',
@@ -842,73 +723,44 @@ describe('API proxy routes', () => {
   });
 
   it.each([
-    ['anthropic', 'https://api.anthropic.com/v1/messages'],
-    ['openai', 'https://api.openai.com/v1/chat/completions'],
+    ['anthropic', 'https://api.anthropic.com', 'https://api.anthropic.com/v1/messages'],
+    ['openai', 'https://api.openai.com', 'https://api.openai.com/v1/chat/completions'],
     [
       'azure',
+      'https://resource.openai.azure.com',
       'https://resource.openai.azure.com/openai/deployments/model-one/chat/completions?api-version=2024-10-21',
     ],
     [
       'google',
-      'https://generativelanguage.googleapis.com/v1beta/models/model-one:streamGenerateContent?alt=sse',
+      'https://generativelanguage.googleapis.com',
+      'https://generativelanguage.googleapis.com/v1beta/models/model-one:generateContent',
     ],
-  ])('disables upstream redirects for %s proxy requests', async (provider, expectedUrl) => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      if (url === expectedUrl && init?.redirect === 'error') {
-        return Promise.reject(new TypeError('fetch failed: redirect blocked'));
-      }
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const requestBody: Record<string, unknown> = {
-      baseUrl:
-        provider === 'azure'
-          ? 'https://resource.openai.azure.com'
-          : provider === 'google'
-            ? 'https://generativelanguage.googleapis.com'
-            : provider === 'anthropic'
-              ? 'https://api.anthropic.com'
-              : 'https://api.openai.com',
-      apiKey: `${provider}-key`,
+  ] as const)('disables upstream redirects for %s finalization requests', async (protocol, providerUrl, expectedUrl) => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('fetch failed: redirect blocked'));
+    await expect(callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol,
+      baseUrl: providerUrl,
+      apiKey: `${protocol}-key`,
       model: 'model-one',
-      messages: [{ role: 'user', content: 'hello' }],
-    };
-    if (provider === 'azure') requestBody.apiVersion = '2024-10-21';
-
-    const res = await realFetch(`${baseUrl}/api/proxy/${provider}/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(requestBody),
-    });
-
-    const text = await res.text();
-    expect(text).toContain('event: error');
+      fetchImpl: fetchMock,
+    })).rejects.toThrow('redirect blocked');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
     expect(String(upstreamUrl)).toBe(expectedUrl);
     expect(upstreamInit?.redirect).toBe('error');
   });
 
   it('keeps the default Azure api-version for deployment URLs when the field is blank', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.openai.azure.com',
-        apiKey: 'azure-key',
-        model: 'deployment-one',
-        apiVersion: '',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'azure',
+      baseUrl: 'https://resource.openai.azure.com',
+      apiKey: 'azure-key',
+      model: 'deployment-one',
+      apiVersion: '',
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl] = fetchMock.mock.calls[0]!;
@@ -918,23 +770,15 @@ describe('API proxy routes', () => {
   });
 
   it('omits Azure api-version for OpenAI-compatible v1 paths when the field is blank', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
-        apiKey: 'azure-key',
-        model: 'deployment-one',
-        apiVersion: '',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'azure',
+      baseUrl: 'https://resource.services.ai.azure.com/api/projects/project/openai/v1',
+      apiKey: 'azure-key',
+      model: 'deployment-one',
+      apiVersion: '',
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
@@ -947,24 +791,16 @@ describe('API proxy routes', () => {
   });
 
   it('removes copied Azure api-version query params for OpenAI-compatible v1 paths when the field is blank', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/azure/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl:
-          'https://resource.services.ai.azure.com/api/projects/project/openai/v1?api-version=2024-10-21',
-        apiKey: 'azure-key',
-        model: 'deployment-one',
-        apiVersion: '',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'azure',
+      baseUrl:
+        'https://resource.services.ai.azure.com/api/projects/project/openai/v1?api-version=2024-10-21',
+      apiKey: 'azure-key',
+      model: 'deployment-one',
+      apiVersion: '',
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl] = fetchMock.mock.calls[0]!;
@@ -973,7 +809,7 @@ describe('API proxy routes', () => {
     );
   });
 
-  it('surfaces Gemini safety blocks as proxy errors', async () => {
+  it.skipIf(isNimiApp)('surfaces Gemini safety blocks as proxy errors', async () => {
     vi.stubGlobal('fetch', vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -995,23 +831,15 @@ describe('API proxy routes', () => {
   });
 
   it('forwards maxTokens to Gemini generation config', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/google/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'google-key',
-        model: 'gemini-2.0-flash',
-        maxTokens: 1234,
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKey: 'google-key',
+      model: 'gemini-2.0-flash',
+      maxTokens: 1234,
+      fetchImpl: fetchMock,
     });
 
     const [, upstreamInit] = fetchMock.mock.calls[0]!;
@@ -1021,60 +849,26 @@ describe('API proxy routes', () => {
     });
   });
 
-  it('normalizes Gemini model ids and base URLs in the streaming proxy', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n'));
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/google/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: 'google-key',
-        model: 'models/gemini-2.0-flash',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-
-    const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
-    expect(String(upstreamUrl)).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse',
-    );
-    expect(upstreamInit?.redirect).toBe('error');
+  it('normalizes Gemini model ids and base URLs in streaming URLs', () => {
+    expect(googleStreamGenerateContentUrl(
+      'https://generativelanguage.googleapis.com/v1beta',
+      'models/gemini-2.0-flash',
+    )).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse');
   });
 
   // Regression for PR #1176: the Ollama proxy fetch must also set
   // `redirect: 'error'`. Without it, a validated public host could
   // 3xx the daemon to a private/internal URL and slip past the
   // resolved-IP SSRF check that runs *before* the fetch.
-  it('forwards redirect:error on the Ollama proxy upstream fetch', async () => {
-    const ndjsonResponse = new Response(
-      new TextEncoder().encode('{"done":true}\n'),
-      {
-        status: 200,
-        headers: { 'content-type': 'application/x-ndjson' },
-      },
-    );
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(ndjsonResponse);
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await realFetch(`${baseUrl}/api/proxy/ollama/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://ollama.example.com',
-        apiKey: 'ollama-key',
-        model: 'llama3',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
+  it('forwards redirect:error on the Ollama upstream fetch', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'ollama',
+      baseUrl: 'https://ollama.example.com',
+      apiKey: 'ollama-key',
+      model: 'llama3',
+      fetchImpl: fetchMock,
     });
 
     const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0]!;
@@ -1082,7 +876,9 @@ describe('API proxy routes', () => {
     expect(upstreamInit?.redirect).toBe('error');
   });
 
-  it('streams delta + end for SenseAudio chat completions', async () => {
+  // Chat defaults, envelope validation and tool injection belonged to the old
+  // gateway. Direct protocol and media-tool contracts are exercised below.
+  it.skipIf(isNimiApp)('streams delta + end for SenseAudio chat completions', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1117,7 +913,7 @@ describe('API proxy routes', () => {
     );
   });
 
-  it('defaults SenseAudio base URL to api.senseaudio.cn when caller omits it', async () => {
+  it.skipIf(isNimiApp)('defaults SenseAudio base URL to api.senseaudio.cn when caller omits it', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1141,7 +937,7 @@ describe('API proxy routes', () => {
     );
   });
 
-  it('rejects SenseAudio requests that omit apiKey or model', async () => {
+  it.skipIf(isNimiApp)('rejects SenseAudio requests that omit apiKey or model', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -1168,35 +964,64 @@ describe('API proxy routes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('disables upstream redirects for senseaudio proxy requests', async () => {
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
-    });
+  it('disables upstream redirects for SenseAudio connection requests', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      choices: [{ message: { content: 'ok' } }],
+    }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await realFetch(`${baseUrl}/api/proxy/senseaudio/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sa-test',
-        projectId: 'test-project',
-        model: 'model-one',
-        messages: [{ role: 'user', content: 'hi' }],
+    await expect(testProviderConnection({
+      protocol: 'senseaudio',
+      baseUrl: 'https://api.senseaudio.cn',
+      apiKey: 'sa-test',
+      model: 'model-one',
+    })).resolves.toMatchObject({ ok: true, kind: 'success' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.senseaudio.cn/v1/chat/completions',
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer sa-test' }),
+        redirect: 'error',
       }),
-    });
-
-    const upstreamCall = fetchMock.mock.calls.find(([input]) =>
-      !String(input).startsWith(baseUrl),
     );
-    expect(upstreamCall).toBeDefined();
-    const upstreamInit = upstreamCall![1] as FetchInit;
-    expect(upstreamInit?.redirect).toBe('error');
   });
 
-  it('injects generate_image tool definition on every SenseAudio request', async () => {
+  it('exposes the generate_image declaration for both media tool executors', () => {
+    for (const tools of [BYOK_SENSEAUDIO_TOOLS, BYOK_AIHUBMIX_TOOLS]) {
+      expect(tools[0]).toMatchObject({
+        type: 'function',
+        function: { name: 'generate_image', parameters: { required: ['prompt'] } },
+      });
+    }
+  });
+
+  it('sends the AIHubMix bearer and application code with OpenAI-compatible requests', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      choices: [{ message: { content: 'ok' } }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(classifyAIHubMixModel('gpt-4o')).toBe('openai');
+    await expect(testProviderConnection({
+      protocol: 'aihubmix',
+      baseUrl: 'https://aihubmix.com/v1',
+      apiKey: 'ah-test',
+      model: 'gpt-4o',
+    })).resolves.toMatchObject({ ok: true, kind: 'success' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://aihubmix.com/v1/chat/completions',
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer ah-test', 'APP-Code': AIHUBMIX_APP_CODE }),
+      }),
+    );
+  });
+
+  it('classifies native AIHubMix protocols and preserves the configured gateway origin', () => {
+    expect(classifyAIHubMixModel('claude-opus-4-8')).toBe('anthropic');
+    expect(classifyAIHubMixModel('gemini-2.0-flash')).toBe('gemini');
+    expect(aihubmixOriginFromBase('https://aihubmix.com/v1')).toBe('https://aihubmix.com');
+    expect(aihubmixAppCodeHeader()).toEqual({ 'APP-Code': AIHUBMIX_APP_CODE });
+  });
+
+  it.skipIf(isNimiApp)('injects generate_image tool definition on every SenseAudio request', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1234,7 +1059,7 @@ describe('API proxy routes', () => {
     });
   });
 
-  it('routes AIHubMix to /v1/chat/completions with tools + APP-Code header', async () => {
+  it.skipIf(isNimiApp)('routes AIHubMix to /v1/chat/completions with tools + APP-Code header', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1279,7 +1104,7 @@ describe('API proxy routes', () => {
     }
   });
 
-  it('routes AIHubMix claude* models to the Anthropic /v1/messages wire', async () => {
+  it.skipIf(isNimiApp)('routes AIHubMix claude* models to the Anthropic /v1/messages wire', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1328,7 +1153,7 @@ describe('API proxy routes', () => {
     }
   });
 
-  it('routes AIHubMix gemini* models to the Gemini streamGenerateContent wire', async () => {
+  it.skipIf(isNimiApp)('routes AIHubMix gemini* models to the Gemini streamGenerateContent wire', async () => {
     const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
       const url = String(input);
       if (url.startsWith(baseUrl)) return realFetch(input, init);
@@ -1374,7 +1199,9 @@ describe('API proxy routes', () => {
     }
   });
 
-  it('runs the BYOK media tool loop on the AIHubMix claude (Anthropic) route', async () => {
+  // The old gateway owned follow-up rounds, tool-message formatting and
+  // per-stream loop limits. The remaining executors handle one tool call.
+  it.skipIf(isNimiApp)('runs the BYOK media tool loop on the AIHubMix claude (Anthropic) route', async () => {
     const upstreamMsgBodies: any[] = [];
     let msgCallIndex = 0;
     const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
@@ -1472,7 +1299,7 @@ describe('API proxy routes', () => {
     );
   });
 
-  it('runs the BYOK media tool loop on the AIHubMix gemini route', async () => {
+  it.skipIf(isNimiApp)('runs the BYOK media tool loop on the AIHubMix gemini route', async () => {
     const upstreamBodies: any[] = [];
     let callIndex = 0;
     const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
@@ -1544,7 +1371,7 @@ describe('API proxy routes', () => {
     );
   });
 
-  it('runs the BYOK image tool loop end-to-end', async () => {
+  it.skipIf(isNimiApp)('runs the BYOK image tool loop end-to-end', async () => {
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
     const upstreamChatBodies: any[] = [];
     let chatCallIndex = 0;
@@ -1656,7 +1483,7 @@ describe('API proxy routes', () => {
     });
   });
 
-  it('feeds a tool error message back to the model when generate_image fails', async () => {
+  it.skipIf(isNimiApp)('feeds a tool error message back to the model when generate_image fails', async () => {
     const upstreamChatBodies: any[] = [];
     let chatCallIndex = 0;
     const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
@@ -1718,7 +1545,7 @@ describe('API proxy routes', () => {
     expect(toolMsg.content).toMatch(/sensitive_content_blocked/);
   });
 
-  it('feeds speech-specific tool error copy when generate_speech arguments are malformed', async () => {
+  it.skipIf(isNimiApp)('feeds speech-specific tool error copy when generate_speech arguments are malformed', async () => {
     const upstreamChatBodies: any[] = [];
     let chatCallIndex = 0;
     const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
@@ -1775,7 +1602,7 @@ describe('API proxy routes', () => {
     expect(toolMsg.content).not.toMatch(/Image generation failed/);
   });
 
-  it('bounds the BYOK tool loop at MAX_BYOK_TOOL_LOOPS=3', async () => {
+  it.skipIf(isNimiApp)('bounds the BYOK tool loop at MAX_BYOK_TOOL_LOOPS=3', async () => {
     let chatCallIndex = 0;
     const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
       const url = String(input);
@@ -1826,7 +1653,6 @@ describe('API proxy routes', () => {
 
   it('writes the generated image into the project folder and serves it via /api/projects/:id/files/*', async () => {
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42, 0x59]);
-    let capturedUrl: string | undefined;
 
     const createResponse = await realFetch(`${baseUrl}/api/projects`, {
       method: 'POST',
@@ -1835,9 +1661,8 @@ describe('API proxy routes', () => {
     });
     expect(createResponse.status).toBe(200);
 
-    const fetchMock = vi.fn(async (input: FetchInput, init?: FetchInit) => {
+    const fetchMock = vi.fn(async (input: FetchInput) => {
       const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
       if (url === 'https://api.senseaudio.cn/v1/image/sync') {
         return new Response(
           JSON.stringify({ url: 'https://93.184.216.34/served.png' }),
@@ -1847,53 +1672,14 @@ describe('API proxy routes', () => {
       if (url === 'https://93.184.216.34/served.png') {
         return new Response(pngBytes, { status: 200 });
       }
-      if (url === 'https://api.senseaudio.cn/v1/chat/completions') {
-        const body = JSON.parse(String(init?.body || '{}'));
-        // Capture URL the tool produced from the second turn's tool message.
-        const toolMsg = body.messages?.find((m: any) => m.role === 'tool');
-        if (toolMsg) {
-          const match = /URL: (\/api\/projects\/[A-Za-z0-9._-]+\/files\/byok-[a-z0-9-]+\.png)/.exec(toolMsg.content);
-          if (match) capturedUrl = match[1];
-        }
-        const isToolTurn = !toolMsg;
-        if (isToolTurn) {
-          return sseResponse([
-            'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_serve","type":"function","function":{"name":"generate_image","arguments":"{\\"prompt\\":\\"s\\"}"}}]},"finish_reason":null}]}',
-            '',
-            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
-            '',
-            'data: [DONE]',
-            '',
-          ].join('\n'));
-        }
-        return sseResponse([
-          'data: {"choices":[{"index":0,"delta":{"content":"done"}}]}',
-          '',
-          'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
-          '',
-          'data: [DONE]',
-          '',
-        ].join('\n'));
-      }
       throw new Error(`unexpected fetch: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const proxyRes = await realFetch(`${baseUrl}/api/proxy/senseaudio/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sa-test',
-        projectId: 'test-project',
-        model: 'senseaudio-s2',
-        messages: [{ role: 'user', content: 'gen' }],
-      }),
-    });
-    // Drain the SSE body so the tool loop fully completes before we assert.
-    await proxyRes.text();
-
-    expect(capturedUrl).toBeDefined();
+    const image = await executeGenerateImage({ prompt: 's' }, imageContext);
+    expect(image.ok).toBe(true);
+    expect(image.url).toMatch(/^\/api\/projects\/test-project\/files\/byok-[a-z0-9-]+\.png$/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     // The URL the tool emits is relative — same-origin via Next.js
     // rewrite in production, hits this test server directly here.
     // We GET the captured URL through the standard project file route
@@ -1902,56 +1688,39 @@ describe('API proxy routes', () => {
     // (so listFiles / FileViewer / archive will find it), and
     // (2) /api/projects/:id/files/* serves it without needing any
     //     byok-specific route.
-    const imgRes = await realFetch(`${baseUrl}${capturedUrl!}`);
+    const imgRes = await realFetch(`${baseUrl}${image.url!}`);
     expect(imgRes.status).toBe(200);
     expect(imgRes.headers.get('content-type')).toMatch(/^image\/png/);
     const served = Buffer.from(await imgRes.arrayBuffer());
     expect(served.equals(pngBytes)).toBe(true);
   });
 
-  it('rejects senseaudio chat requests without a projectId', async () => {
+  it('reports the provider error when the image tool receives blocked content', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      error_message: 'sensitive_content_blocked',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await executeGenerateImage({ prompt: '...' }, {
+      ...imageContext,
+      projectId: 'blocked-image',
+      upstreamBaseUrl: '',
+    });
+    expect(fetchMock).toHaveBeenCalledWith('https://api.senseaudio.cn/v1/image/sync', expect.anything());
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('sensitive_content_blocked') });
+  });
+
+  it.each(['', '../etc/passwd'])('rejects invalid image tool projectId %j before fetching', async (projectId) => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-
-    const res = await realFetch(`${baseUrl}/api/proxy/senseaudio/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        apiKey: 'sa-test',
-        model: 'senseaudio-s2',
-        messages: [{ role: 'user', content: 'hi' }],
-        // no projectId — should 400
-      }),
-    });
-
-    expect(res.status).toBe(400);
+    await expect(executeGenerateImage({ prompt: 'test' }, {
+      ...imageContext,
+      projectId,
+    })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('invalid projectId') });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('rejects senseaudio chat requests with an unsafe projectId', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const res = await realFetch(`${baseUrl}/api/proxy/senseaudio/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        apiKey: 'sa-test',
-        model: 'senseaudio-s2',
-        projectId: '../etc/passwd',
-        messages: [{ role: 'user', content: 'hi' }],
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  // Plan §3.A4 / spec §11.8 (e2e-7): the API-fallback proxy paths must
-  // never carry plugin context. The web sidecar's fallback mode bypasses
-  // the daemon snapshot bus, so any pluginId / appliedPluginSnapshotId in
-  // the body short-circuits with 409 PLUGIN_REQUIRES_DAEMON. This is the
-  // behavioral anchor for e2e-7 and is exercised against every proxy entry.
+  // Only the upstream fallback gateway translated plugin context into a
+  // PLUGIN_REQUIRES_DAEMON conflict. Nimi rejects the entire endpoint.
   describe('API fallback rejects plugin runs', () => {
     const proxies = [
       '/api/proxy/anthropic/stream',
@@ -1962,7 +1731,7 @@ describe('API proxy routes', () => {
     ];
 
     for (const path of proxies) {
-      it(`rejects pluginId on ${path} with 409 PLUGIN_REQUIRES_DAEMON`, async () => {
+      it.skipIf(isNimiApp)(`rejects pluginId on ${path} with 409 PLUGIN_REQUIRES_DAEMON`, async () => {
         const res = await realFetch(`${baseUrl}${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1979,7 +1748,7 @@ describe('API proxy routes', () => {
         expect(body?.error?.code).toBe('PLUGIN_REQUIRES_DAEMON');
       });
 
-      it(`rejects appliedPluginSnapshotId on ${path}`, async () => {
+      it.skipIf(isNimiApp)(`rejects appliedPluginSnapshotId on ${path}`, async () => {
         const res = await realFetch(`${baseUrl}${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1998,60 +1767,44 @@ describe('API proxy routes', () => {
     }
   });
 
-  // A client that disconnects (Stop / closed tab) must not keep the upstream
-  // request billing. Every upstream proxy fetch has to carry an AbortSignal
-  // tied to the client connection so the in-flight completion — and any
-  // BYOK tool loop that would otherwise fire further paid rounds — unwinds
-  // when the client goes away.
-  it('passes a client-cancellation signal to the upstream on a simple proxy stream', async () => {
-    let upstreamInit: FetchInit | undefined;
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      upstreamInit = init;
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
+  // Verify the signal on the actual transport and tool request. Socket
+  // disconnect handling was specific to the removed streaming proxy.
+  it('passes the caller cancellation signal to the provider request', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      controller.abort(new Error('request cancelled'));
+      init?.signal?.throwIfAborted();
+      return new Response();
     });
-    vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/openai/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.example.com/v1',
-        apiKey: 'sk-test',
-        model: 'gpt-test',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-    await res.text();
-
-    expect(upstreamInit?.signal).toBeInstanceOf(AbortSignal);
+    await expect(callFinalizeProviderWithRetry({
+      ...finalizeInput,
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-test',
+      signal: controller.signal,
+      fetchImpl: fetchMock,
+    })).rejects.toThrow('request cancelled');
+    expect(fetchMock.mock.calls[0]![1]?.signal).toBe(controller.signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('passes a client-cancellation signal to the upstream on a BYOK tool-loop stream', async () => {
-    let upstreamInit: FetchInit | undefined;
-    const fetchMock = vi.fn((input: FetchInput, init?: FetchInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) return realFetch(input, init);
-      upstreamInit = init;
-      return Promise.resolve(sseResponse('data: [DONE]\n\n'));
+  it('passes the caller cancellation signal to the BYOK tool request', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      controller.abort(new Error('tool cancelled'));
+      init?.signal?.throwIfAborted();
+      return new Response();
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await realFetch(`${baseUrl}/api/proxy/senseaudio/stream`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        baseUrl: 'https://api.senseaudio.cn',
-        apiKey: 'sa-key',
-        model: 'senseaudio-s2',
-        projectId: 'test-project',
-        messages: [{ role: 'user', content: 'hello' }],
-      }),
-    });
-    await res.text();
-
-    expect(upstreamInit?.signal).toBeInstanceOf(AbortSignal);
+    await expect(executeGenerateImage({ prompt: 'test' }, {
+      ...imageContext,
+      projectId: 'cancelled-image',
+      requestInit: { signal: controller.signal },
+    })).resolves.toEqual({ ok: false, error: 'tool cancelled' });
+    expect(fetchMock.mock.calls[0]![1]?.signal).toBe(controller.signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

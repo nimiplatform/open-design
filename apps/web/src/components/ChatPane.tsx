@@ -2475,9 +2475,17 @@ export function ChatPane({
    * 兜底卡没有理由另立一套。
    */
   const turnEndedInTerminalFailure = !!retryAssistant && !failedTurnIsAnEmptyResponse;
+  // A saved failure can name credentials from a previous runtime. Retrying in
+  // Nimi doesn't use those credentials and the workspace cannot edit them.
+  const obsoleteSetupHint = config?.agentId === 'nimi' && retryAssistant?.agentId !== 'nimi' && (
+    runFailureUi?.messageKey === 'chat.runError.apiKeyInvalidMessage'
+    || runFailureUi?.messageKey === 'chat.runError.signInMessage.other'
+    || runFailureUi?.messageKey === 'chat.runError.cliMissingMessage'
+  );
+  const failureCopy = obsoleteSetupHint ? null : runFailureUi;
   const cardDescription = resolveRunErrorCardDescription({
     handedToAnotherSurface: anotherSurfaceOwnsFailure,
-    mappedMessageKey: runFailureUi?.messageKey ?? null,
+    mappedMessageKey: failureCopy?.messageKey ?? null,
     paneError: currentGlobalError,
     paneErrorCameFromARun,
     failedRunRawDetail: failedRunErrorEvent?.detail ?? null,
@@ -2520,7 +2528,7 @@ export function ChatPane({
 
   const displayErrorTitle = accessErrorCopy
     ? t(accessErrorCopy.titleKey)
-    : t(runFailureUi?.titleKey ?? 'chat.runError.title.generic', runFailureCopyVars);
+    : t(failureCopy?.titleKey ?? 'chat.runError.title.generic', runFailureCopyVars);
   const frozenConcurrencyCardAudience = amrConcurrencyCardEligible
     ? (amrConcurrencyCardAudience
       ?? (!accessErrorCopy && displayError && retryAssistant?.agentId === 'amr'
@@ -2543,12 +2551,13 @@ export function ChatPane({
    */
   const errorCardOwnerId =
     !accessErrorCopy && retryAssistant && failedRunErrorEvent ? retryAssistant.id : null;
-  // OPEND-2807 / G16: the failed run selects one fixed recovery action.
-  // The classifier still owns approved copy and handoffs, never extra buttons.
-  const failedRunUsesCloud = retryAssistant?.agentId === 'amr';
-  const showCloudRetry = Boolean(retryAssistant && failedRunUsesCloud && onRetry);
+  // Nimi always retries through the current workspace, including old failures.
+  const retryInPlace = config?.agentId === 'nimi'
+    || retryAssistant?.agentId === 'nimi'
+    || retryAssistant?.agentId === 'amr';
+  const showManualRetry = Boolean(retryAssistant && retryInPlace && onRetry);
   const showCloudSwitchCta = Boolean(
-    retryAssistant && !failedRunUsesCloud
+    retryAssistant && !retryInPlace
     && (onSwitchToAmrAndRetry || onOpenAmrSettings),
   );
   const [supportDialogOpen, setSupportDialogOpen] = useState(false);
@@ -2568,10 +2577,10 @@ export function ChatPane({
   const visibleRecoveryActionTypes = useMemo(() => {
     const actions: TrackingRunRecoveryActionType[] = [];
     if (!displayError) return actions;
-    if (showCloudRetry) actions.push('manual_retry');
+    if (showManualRetry) actions.push('manual_retry');
     if (showCloudSwitchCta && onSwitchToAmrAndRetry) actions.push('switch_runtime_retry');
     return actions;
-  }, [displayError, onSwitchToAmrAndRetry, showCloudRetry, showCloudSwitchCta]);
+  }, [displayError, onSwitchToAmrAndRetry, showManualRetry, showCloudSwitchCta]);
   const recoveryAnalyticsProps = useCallback((
     assistantMessage: ChatMessage,
     actionType: TrackingRunRecoveryActionType,
@@ -4615,7 +4624,7 @@ export function ChatPane({
                           {t('chat.runError.contactSupportCta')}
                         </RunErrorCardAction>
                         <ExportLogsAction />
-                        {showCloudRetry && retryAssistant && onRetry ? (
+                        {showManualRetry && retryAssistant && onRetry ? (
                           <RunErrorCardAction
                             type="button"
                             variant="primary"

@@ -27,11 +27,11 @@ const fetchDesignSystem = vi.fn();
 const getTemplate = vi.fn();
 const fetchChatRunStatus = vi.fn();
 const listActiveChatRuns = vi.fn();
-const listProjectRuns = vi.fn();
+const listProjectRuns = vi.fn().mockResolvedValue([]);
 const reattachDaemonRun = vi.fn();
 const publishDaemonRunFinishedEvent = vi.fn();
 const streamViaDaemon = vi.fn();
-const saveMessage = vi.fn();
+const saveMessage = vi.fn().mockResolvedValue(undefined);
 const createConversation = vi.fn();
 const patchConversation = vi.fn();
 const patchProject = vi.fn();
@@ -132,15 +132,24 @@ vi.mock('../../src/components/AvatarMenu', () => ({
 vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     messages,
+    activeConversationId,
+    messagesConversationId,
+    sendDisabled,
     onSend,
     onStop,
   }: {
     messages: ChatMessage[];
+    activeConversationId: string | null;
+    messagesConversationId: string | null;
+    sendDisabled: boolean;
     onSend: typeof chatPaneHarness.onSend;
     onStop: typeof chatPaneHarness.onStop;
   }) => {
     chatPaneHarness.messages = messages;
-    chatPaneHarness.onSend = onSend;
+    // A mounted composer can still be waiting for the conversation's messages.
+    chatPaneHarness.onSend = activeConversationId && messagesConversationId === activeConversationId && !sendDisabled
+      ? onSend
+      : null;
     chatPaneHarness.onStop = onStop;
     return null;
   },
@@ -538,6 +547,7 @@ describe('ProjectView daemon reattach restore', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    streamViaDaemon.mockReset();
     chatPaneHarness.onSend = null;
     chatPaneHarness.onStop = null;
     chatPaneHarness.onTabsStateChange = null;
@@ -598,8 +608,6 @@ describe('ProjectView daemon reattach restore', () => {
     fetchDesignSystem.mockResolvedValue(null);
     getTemplate.mockResolvedValue(null);
     listActiveChatRuns.mockResolvedValue([]);
-    listProjectRuns.mockResolvedValue([]);
-    saveMessage.mockResolvedValue(undefined);
     fetchChatRunStatus.mockResolvedValue({
       id: runId,
       status: 'succeeded',
@@ -1996,6 +2004,7 @@ describe('ProjectView daemon reattach restore', () => {
       expect(failed).toBeTruthy();
     });
 
+    await waitFor(() => expect(chatPaneHarness.onSend).toBeTruthy());
     await chatPaneHarness.onSend!('second run', [], []);
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(2));
 
@@ -2087,10 +2096,8 @@ describe('ProjectView daemon reattach restore', () => {
     await chatPaneHarness.onSend!('first run', [], []);
     await waitFor(() => expect(resolveFirstFinalRefresh).toBeTruthy());
 
-    await waitFor(() => {
-      const started = chatPaneHarness.onSend!('second run', [], []);
-      expect(started).toBeTruthy();
-    });
+    await waitFor(() => expect(chatPaneHarness.onSend).toBeTruthy());
+    await chatPaneHarness.onSend!('second run', [], []);
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(resolveSecondFinalRefresh).toBeTruthy());
 
@@ -2172,6 +2179,7 @@ describe('ProjectView daemon reattach restore', () => {
       expect(stopped).toBeTruthy();
     });
 
+    await waitFor(() => expect(chatPaneHarness.onSend).toBeTruthy());
     void chatPaneHarness.onSend!('second run', [], []);
     await waitFor(() => expect(secondHandlers).toBeTruthy());
 

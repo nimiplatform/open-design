@@ -10,7 +10,7 @@ vi.mock('@open-design/platform', async (load) => {
   const actual = await load<typeof import('@open-design/platform')>();
   return { ...actual,
     captureProcessSnapshot: async (options: { timeoutMs?: number }) => {
-      expect(options.timeoutMs).toBe(500);
+      expect(options.timeoutMs).toBe(1_000);
       state.calls++;
       if (state.failInitial || (state.calls > 1 && state.failRefresh)) throw new Error('controlled CIM timeout');
       const pids = JSON.parse(await readFile(state.metadata, 'utf8')) as { wrapper: number; descendant: number };
@@ -61,7 +61,7 @@ describe('controlled process fixture PID safety', () => {
       // Even if this guard regresses, this test cannot deliver any OS signal.
       const processCalls = vi.spyOn(process, 'kill').mockReturnValue(true);
       try {
-        expect(await captureProcessSnapshot({ timeoutMs: 500 })).toEqual([]);
+        expect(await captureProcessSnapshot({ timeoutMs: 1_000 })).toEqual([]);
         await expect(stopProcesses([pid as number], { termGraceMs: 0, killGraceMs: 0 }))
           .rejects.toThrow('unsafe PID in controlled fixture');
         expect(state.stopped).toEqual([]);
@@ -93,7 +93,11 @@ describe('Windows owned cleanup lifecycle with controlled generation records', (
           }
         });`);
       await writeFile(wrapper, `import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
-        const child = spawn(process.execPath, [process.argv[2]], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] });
+        // Keep this child alive independently of the wrapper's Windows job.
+        const child = spawn(process.execPath, [process.argv[2]], {
+          stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+          detached: process.platform === 'win32', windowsHide: true,
+        });
         writeFileSync(process.env.OWNED_PIDS, JSON.stringify({ wrapper: process.pid, descendant: child.pid }));
         child.on('message', () => process.exit(0)); child.on('exit', code => process.exit(code ?? 1));`);
       const authority = await receipt();
@@ -131,12 +135,17 @@ describe('Windows owned cleanup lifecycle with controlled generation records', (
         clearTimeout(watchdog);
         Object.defineProperty(process, 'platform', platform);
         const owned = JSON.parse(await readFile(state.metadata, 'utf8')) as { wrapper: number; descendant: number };
-        for (const pid of [owned.descendant, owned.wrapper].filter(pid => Number.isSafeInteger(pid) && pid > 0)) {
+        const pids = [owned.descendant, owned.wrapper].filter(pid => Number.isSafeInteger(pid) && pid > 0);
+        for (const pid of pids) {
           try { process.kill(pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
         }
         await cleanup;
         sibling.kill('SIGKILL'); await siblingClosed;
-        await rm(root, { recursive: true, force: true });
+        for (const pid of pids) {
+          expect(await waitForProcessExit(pid, 500)).toBe(true);
+        }
+        // Windows may briefly retain the working directory after process exit.
+        await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     },
   );
@@ -150,7 +159,12 @@ describe('Windows owned cleanup lifecycle with controlled generation records', (
         import { writeFileSync } from 'node:fs'; import { createInterface } from 'node:readline';
         let child;
         const save = () => writeFileSync(process.env.OWNED_PIDS, JSON.stringify({ wrapper: process.pid, descendant: child?.pid ?? -1 }));
-        const createChild = () => { child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); save(); };
+        const createChild = () => {
+          child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+            stdio: 'ignore', detached: process.platform === 'win32', windowsHide: true,
+          });
+          save();
+        };
         if (process.env.CHILD_MODE !== 'late-unknown-child') createChild(); else save();
         createInterface({ input: process.stdin }).on('line', line => {
           const frame = JSON.parse(line);
@@ -197,13 +211,16 @@ describe('Windows owned cleanup lifecycle with controlled generation records', (
           return null;
         });
         const owned = stored ? JSON.parse(stored) as { wrapper: number; descendant: number } : null;
-        for (const pid of (owned ? [owned.descendant, owned.wrapper] : []).filter(pid => Number.isSafeInteger(pid) && pid > 0)) {
+        const pids = (owned ? [owned.descendant, owned.wrapper] : []).filter(pid => Number.isSafeInteger(pid) && pid > 0);
+        for (const pid of pids) {
           try { process.kill(pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
         }
         await cleanup;
         sibling.kill('SIGKILL'); await siblingClosed;
-        for (const pid of (owned ? [owned.descendant, owned.wrapper] : []).filter(pid => Number.isSafeInteger(pid) && pid > 0)) expect(await waitForProcessExit(pid, 500)).toBe(true);
-        await rm(root, { recursive: true, force: true });
+        for (const pid of pids) {
+          expect(await waitForProcessExit(pid, 500)).toBe(true);
+        }
+        await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     },
   );

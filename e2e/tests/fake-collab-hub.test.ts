@@ -207,7 +207,8 @@ describe('fake collaboration hub comment input', () => {
       root: fixtureRoot, workspaceId: WORKSPACE_ID,
       workspaceName: 'Comment input contract', clients: [OWNER],
     });
-    const bin = await hub.writeVelaBin(join(fixtureRoot, 'vela'));
+    const bin = join(fixtureRoot, 'vela');
+    await hub.writeVelaBin(bin);
     const comment = {
       id: 'stdin-comment', note: '完整 Unicode 🌍\nsecond line\n'.repeat(8_192),
       target: { filePath: 'index.html', selector: '#headline' },
@@ -237,7 +238,8 @@ describe('fake collaboration hub comment input', () => {
       root: fixtureRoot, workspaceId: WORKSPACE_ID,
       workspaceName: 'Comment rejection contract', clients: [OWNER],
     });
-    const bin = await hub.writeVelaBin(join(fixtureRoot, 'vela'));
+    const bin = join(fixtureRoot, 'vela');
+    await hub.writeVelaBin(bin);
     for (const input of ['', '{broken', 'null', '[]', '"text"', '42']) {
       await expect(velaCommand(bin,
         ['collab', 'comment', 'push', 'project-comments', '--comment-file', '-'], input,
@@ -286,7 +288,8 @@ async function velaCommand(
 ): Promise<string> {
   if (!hub) throw new Error('fake collaboration hub is not running');
   return await new Promise<string>((resolve, reject) => {
-    const child = spawn(bin, args, {
+    // Keep JSON arguments and stdin intact without a command shell.
+    const child = spawn(process.execPath, [bin, ...args], {
       env: {
         ...process.env,
         OPEN_DESIGN_WORKSPACE_ID: WORKSPACE_ID,

@@ -24,7 +24,8 @@
  */
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -42,7 +43,7 @@ const TELEMETRY_ENV = [
 async function writeFlakyClaude(dir: string): Promise<string> {
   const bin = path.join(dir, 'claude-flaky');
   const counterPath = path.join(dir, 'attempts');
-  await writeFile(bin, `#!/usr/bin/env node
+  return writeNodeAgent(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 if (process.argv.includes('--version')) { console.log('claude-code 1.0.0-sse-wire'); process.exit(0); }
@@ -61,9 +62,7 @@ if (attempts === 0) {
   console.log(JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Recovered after retry.' }], stop_reason: 'end_turn' } }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+`);
 }
 
 /** Parse an SSE body into `{ id, event, data }` records. */

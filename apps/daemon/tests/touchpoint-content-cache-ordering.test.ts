@@ -23,7 +23,6 @@ function createTouchpointContentCache(directory: string) {
   fixtureCaches.set(directory, cache);
   return cache;
 }
-afterEach(() => { for (const cache of fixtureCaches.values()) cache.close(); fixtureCaches.clear(); });
 // Copy only persisted state into an isolated root for a cold-reader assertion.
 // The primary is deliberately retained to continue testing its in-flight fences.
 const diskReaders: { directory: string; cache: ReturnType<typeof createCache> }[] = [];
@@ -34,12 +33,6 @@ function createDiskReader(directory: string) {
   diskReaders.push({ directory: snapshot, cache });
   return cache;
 }
-afterEach(() => {
-  vi.restoreAllMocks();
-  for (const reader of diskReaders.splice(0)) { reader.cache.close(); rmSync(reader.directory, { recursive: true, force: true }); }
-});
-
-
 const T0 = Date.parse('2030-01-01T00:00:00Z');
 const iso = (ms: number) => new Date(T0 + ms).toISOString();
 const HOUR = 3_600_000;
@@ -95,6 +88,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  for (const reader of diskReaders.splice(0)) {
+    reader.cache.close();
+    rmSync(reader.directory, { recursive: true, force: true });
+  }
+  for (const cache of fixtureCaches.values()) cache.close();
+  fixtureCaches.clear();
   vi.useRealTimers();
   rmSync(dataDir, { recursive: true, force: true });
 });
@@ -142,7 +141,7 @@ describe('touchpoint content cache answer ordering', () => {
     const operation = cache.beginAuthority(key.scope)!;
     const read = fs.readFileSync;
     const fault = vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...args) => {
-      if (String(file).includes('/assemblies/')) throw ioFailure();
+      if (String(file).includes(`${path.sep}assemblies${path.sep}`)) throw ioFailure();
       return Reflect.apply(read, fs, [file, ...args]);
     });
     cache.refuseReplay(key, 404);
@@ -169,7 +168,7 @@ describe('touchpoint content cache answer ordering', () => {
     const renameFile = fs.renameSync.bind(fs);
     let failed = false;
     const rename = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
-      if (!failed && String(target).includes('/assemblies/')) {
+      if (!failed && String(target).includes(`${path.sep}assemblies${path.sep}`)) {
         failed = true;
         throw ioFailure();
       }
@@ -197,7 +196,7 @@ describe('touchpoint content cache answer ordering', () => {
     vi.advanceTimersByTime(1_000);
     const renameFile = fs.renameSync.bind(fs);
     const rename = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
-      if (String(target).includes('/assemblies/')) throw ioFailure();
+      if (String(target).includes(`${path.sep}assemblies${path.sep}`)) throw ioFailure();
       return renameFile(source, target);
     });
     if (kind === 'full') cache.remember(key, full({ serverTime: 1_000, endsAt: 2_000 }), cache.ticket(key));
@@ -315,7 +314,7 @@ describe('touchpoint content cache answer ordering', () => {
     cache.remember(key, full({ serverTime: 0, endsAt: HOUR }));
     const readFile = fs.readFileSync.bind(fs);
     const read = vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...args) => {
-      if (String(file).includes('/assemblies/')) throw ioFailure();
+      if (String(file).includes(`${path.sep}assemblies${path.sep}`)) throw ioFailure();
       return readFile(file, ...args);
     });
     cache.refuseReplay(key, status);

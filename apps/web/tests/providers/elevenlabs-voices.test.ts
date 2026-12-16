@@ -23,10 +23,10 @@ describe('fetchElevenLabsVoiceOptions', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(fetchElevenLabsVoiceOptions()).rejects.toThrow(
-      /ElevenLabs voice list could not be loaded \(502 Bad Gateway\): upstream temporarily unavailable/i,
+      /Nimi voice list could not be loaded \(502 Bad Gateway\): upstream temporarily unavailable/i,
     );
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/media/providers/elevenlabs/voices?limit=100',
+      '/api/media/voices',
       expect.any(Object),
     );
   });

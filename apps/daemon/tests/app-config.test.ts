@@ -980,8 +980,8 @@ describe('app-config projectLocations', () => {
 
   it('persists valid projectLocations and reads them back', async () => {
     const locs = [
-      { id: 'ext-one', name: 'One', path: '/tmp/od-loc-one' },
-      { id: 'ext-two', name: 'Two', path: '/tmp/od-loc-two' },
+      { id: 'ext-one', name: 'One', path: path.join(dataDir, 'od-loc-one') },
+      { id: 'ext-two', name: 'Two', path: path.join(dataDir, 'od-loc-two') },
     ];
     await writeAppConfig(dataDir, { projectLocations: locs });
     const cfg = await readAppConfig(dataDir);

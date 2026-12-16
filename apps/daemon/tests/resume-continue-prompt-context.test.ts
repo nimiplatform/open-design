@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -218,7 +219,7 @@ async function writeResumableClaude(
   const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const logPath = path.join(dir, `${name}-log.jsonl`);
-  await writeFile(
+  const executable = await writeNodeAgent(
     bin,
     `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -280,10 +281,8 @@ function run() {
   setTimeout(() => process.exit(0), 20);
 }
 `,
-    'utf8',
   );
-  await chmod(bin, 0o755);
-  return { bin, logPath };
+  return { bin: executable, logPath };
 }
 
 function snapshotEnv(): Record<string, string | undefined> {

@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { writeNodeAgent } from './helpers/node-agent.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,8 +43,7 @@ beforeEach(async () => {
   vi.resetModules();
   const { startServer } = await import('../src/server.js');
   started = await startServer({ port: 0, returnServer: true }) as unknown as Started;
-  const cli = join(dataDir, 'controlled-claude.ts');
-  await writeFile(cli, `#!/usr/bin/env node
+  const cli = await writeNodeAgent(join(dataDir, 'controlled-claude.mjs'), `#!/usr/bin/env node
 import { writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 if (process.argv.includes('--version')) { console.log('claude 0.0.0-memory-contract'); process.exit(0); }
@@ -59,7 +59,6 @@ createInterface({ input: process.stdin }).once('line', () => {
   process.exit(0);
 });
 `);
-  await chmod(cli, 0o755);
   await api('/api/app-config', 'PUT', {
     agentId: 'claude', agentCliEnv: { claude: { CLAUDE_BIN: cli } }, odNextStrategyMode: 'off',
   });
@@ -82,6 +81,7 @@ afterEach(async () => {
   } finally {
     started = undefined;
     try {
+      (await import('../src/db.js')).closeDatabase();
       // Diagnostics can finish writing while recursive removal is in progress.
       // Bound retries to transient filesystem races; persistent failures still fail the test.
       if (dataDir) await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

@@ -11,8 +11,6 @@ import {
 } from '../../src/integrations/vela.js';
 import { createVelaWalletSnapshotReader } from '../../src/integrations/vela-wallet.js';
 
-let originalHome: string | undefined;
-let originalProfile: string | undefined;
 let testHome: string;
 
 function seedWalletLogin(): void {
@@ -39,19 +37,16 @@ function seedWalletLogin(): void {
 }
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
-  originalProfile = process.env.OPEN_DESIGN_AMR_PROFILE;
   testHome = mkdtempSync(path.join(tmpdir(), 'od-vela-wallet-'));
-  process.env.HOME = testHome;
-  process.env.OPEN_DESIGN_AMR_PROFILE = 'local';
+  vi.stubEnv('HOME', testHome);
+  vi.stubEnv('USERPROFILE', testHome);
+  vi.stubEnv('AMR_HOME', undefined);
+  vi.stubEnv('OPEN_DESIGN_AMR_PROFILE', 'local');
   seedWalletLogin();
 });
 
 afterEach(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  if (originalProfile === undefined) delete process.env.OPEN_DESIGN_AMR_PROFILE;
-  else process.env.OPEN_DESIGN_AMR_PROFILE = originalProfile;
+  vi.unstubAllEnvs();
   rmSync(testHome, { recursive: true, force: true });
   clearVelaAuthorizationState();
 });

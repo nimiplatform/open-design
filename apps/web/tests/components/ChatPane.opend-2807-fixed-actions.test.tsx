@@ -56,12 +56,12 @@ function renderPane(message:ChatMessage,extra:Partial<ComponentProps<typeof Chat
   showByokRecoveryAction {...actions} {...extra}/>);
  return actions;
 }
-function expectFixedActions(cloud:boolean){
+function expectFixedActions(manualRetry:boolean){
  const card=screen.getByTestId('chat-run-error-card');
  const names=within(card).getAllByRole('button').map(button=>button.textContent?.trim());
- expect(names).toEqual(['联系我们','导出日志',cloud?'重试':'切换到 OpenDesign Cloud']);
+ expect(names).toEqual(['联系我们','导出日志',manualRetry?'重试':'切换到 OpenDesign Cloud']);
  expect(card.querySelectorAll('[data-run-error-action="primary"]')).toHaveLength(1);
- return within(card).getByRole('button',{name:cloud?'重试':'切换到 OpenDesign Cloud'});
+ return within(card).getByRole('button',{name:manualRetry?'重试':'切换到 OpenDesign Cloud'});
 }
 describe('OPEND-2807 fixed actions override the old recovery ladder',()=>{
  it.each(cases)('$name',({agentId,event,resumable})=>{
@@ -84,6 +84,25 @@ describe('OPEND-2807 fixed actions override the old recovery ladder',()=>{
  it.each([{failed:'amr',selected:'claude'},{failed:'claude',selected:'amr'}])('uses failed run $failed even after selection changes to $selected',({failed,selected})=>{
   renderPane(failedTurn(failed,errorEvent()),{config:{mode:'daemon',agentId:selected,agentCliEnv:{}} as AppConfig});
   expectFixedActions(failed==='amr');
+ });
+ it.each([
+  {failed:'nimi',selected:'nimi'},
+  {failed:'claude',selected:'nimi'},
+  {failed:'nimi',selected:'claude'},
+ ])('offers manual retry for $failed failures with $selected selected in place of Cloud setup',({failed,selected})=>{
+  const message=failedTurn(failed,errorEvent());
+  const actions=renderPane(message,{config:{mode:'daemon',agentId:selected,agentCliEnv:{}} as AppConfig});
+  fireEvent.click(expectFixedActions(true));
+  expect(actions.onRetry).toHaveBeenCalledExactlyOnceWith(message,'manual_retry');
+  expect(actions.onSwitchToAmrAndRetry).not.toHaveBeenCalled();
+ });
+ it('does not fall back to Cloud settings for old provider failures in a Nimi workspace',()=>{
+  renderPane(failedTurn('byok-opencode',errorEvent({failureDetail:'invalid_api_key'})),{
+   config:{mode:'daemon',agentId:'nimi',agentCliEnv:{}} as AppConfig,
+   onSwitchToAmrAndRetry:undefined,onOpenAmrSettings:vi.fn(),recoveryActionsBlockedReason:'conversation-busy',
+  });
+  expect((expectFixedActions(true) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText(zhCN['chat.runError.apiKeyInvalidMessage'])).toBeNull();
  });
  it('keeps Cloud Retry visible but disabled while this conversation is busy',()=>{
   const actions=renderPane(failedTurn('amr',errorEvent()),{recoveryActionsBlockedReason:'conversation-busy'});

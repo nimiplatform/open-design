@@ -1,12 +1,13 @@
 import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { startServer } from '../src/server.js';
+import { writeNodeAgent } from './helpers/node-agent.js';
+import { holdTestAgent, removeFakeAgent } from './helpers/stalled-agent.js';
 
 type StartedServer = {
   url: string;
@@ -36,7 +37,7 @@ type RunEvent = {
   data: Record<string, unknown>;
 };
 
-const FAKE_VELA = fileURLToPath(new URL('./fixtures/fake-vela.mjs', import.meta.url));
+const FAKE_VELA = new URL('./fixtures/fake-vela.mjs', import.meta.url).href;
 
 // The two silent-stall cases below make the inactivity watchdog do two jobs with
 // one budget: trip on the first (silent) attempt so the same-run retry fires,
@@ -65,7 +66,7 @@ describe('same-run retry runtime', () => {
       await new Promise<void>((resolve) => started?.server.close(() => resolve()));
     }
     started = null;
-    if (binDir) await rm(binDir, { recursive: true, force: true });
+    if (binDir) await removeFakeAgent(binDir);
     binDir = null;
     restoreEnv(originalEnv);
   });
@@ -304,13 +305,10 @@ describe('same-run retry runtime', () => {
     // once the 500ms grace ends; that exit must not turn a delivered answer into
     // a failed run.
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-run-amr-forced-close-bin-'));
-    const fakeVela = path.join(binDir, 'vela-slow-exit');
-    await writeFile(fakeVela, `#!/bin/sh
-export FAKE_VELA_EXIT_DELAY_AFTER_EOF_MS=10000
-export FAKE_VELA_EXIT_CODE_ON_SIGTERM=1
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-    await chmod(fakeVela, 0o755);
+    const fakeVela = await writeVela(binDir, 'vela-slow-exit', {
+      FAKE_VELA_EXIT_DELAY_AFTER_EOF_MS: '10000',
+      FAKE_VELA_EXIT_CODE_ON_SIGTERM: '1',
+    });
     configureAmrFirstOutputEnv();
     process.env.OD_CHAT_RUN_INACTIVITY_KILL_GRACE_MS = '200';
 
@@ -335,13 +333,10 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
     // that exits 1 inside that window failed by itself; only an exit the
     // daemon caused may be read as the completed turn.
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-run-amr-self-exit-bin-'));
-    const fakeVela = path.join(binDir, 'vela-self-exit');
-    await writeFile(fakeVela, `#!/bin/sh
-export FAKE_VELA_EXIT_DELAY_AFTER_EOF_MS=50
-export FAKE_VELA_EXIT_CODE_AFTER_EOF=1
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-    await chmod(fakeVela, 0o755);
+    const fakeVela = await writeVela(binDir, 'vela-self-exit', {
+      FAKE_VELA_EXIT_DELAY_AFTER_EOF_MS: '50',
+      FAKE_VELA_EXIT_CODE_AFTER_EOF: '1',
+    });
     configureAmrFirstOutputEnv();
     process.env.OD_CHAT_RUN_INACTIVITY_KILL_GRACE_MS = '200';
 
@@ -671,10 +666,9 @@ async function writeCrossGenKillClaude(
   dir: string,
   name: string,
 ): Promise<{ bin: string; argsLogPath: string }> {
-  const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const bin = await writeNodeAgent(path.join(dir, name), `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const argsLogPath = ${JSON.stringify(argsLogPath)};
@@ -688,6 +682,7 @@ if (attempts === 0) {
   // First attempt: silent first-token stall so the inactivity watchdog fires,
   // triggering the same-run retry and arming the forced-shutdown escalation
   // timers. Long fallback so we never self-exit before the watchdog.
+  ${holdTestAgent}
   setTimeout(() => process.exit(0), 60000);
 } else {
   // Retry attempt: a healthy child that keeps emitting (feeding its own
@@ -709,8 +704,7 @@ if (attempts === 0) {
     }
   }, 150);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
   return { bin, argsLogPath };
 }
 
@@ -754,9 +748,8 @@ function configureAmrFirstOutputEnv(): void {
 }
 
 async function writeFlakyClaude(dir: string, name: string): Promise<string> {
-  const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const bin = await writeNodeAgent(path.join(dir, name), `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 if (process.argv.includes('--version')) {
@@ -791,98 +784,101 @@ if (attempts === 0) {
   }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
   return bin;
 }
 
-async function writeFatalThenSuccessfulVela(dir: string, name: string): Promise<string> {
-  const bin = path.join(dir, name);
+function writeVela(
+  dir: string,
+  name: string,
+  env: Record<string, string | null>,
+  retry?: {
+    initialAttempts: number;
+    initial: Record<string, string>;
+    subsequent: Record<string, string>;
+  },
+): Promise<string> {
   const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/bin/sh
-export FAKE_VELA_REQUIRE_SET_MODEL=0
-if [ "$1" = "agent" ] && [ "$2" = "run" ]; then
-  attempts=0
-  if [ -f ${JSON.stringify(counterPath)} ]; then
-    attempts=$(tr -dc '0-9' < ${JSON.stringify(counterPath)})
-  fi
-  echo $((attempts + 1)) > ${JSON.stringify(counterPath)}
-  if [ "$attempts" -eq 0 ]; then
-    export FAKE_VELA_PROMPT_ERROR='transient fatal RPC close'
-  fi
-fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  // Import in the launcher process so Vela receives the original argv, stdio
+  // and shutdown signals. Only ACP runs consume an attempt, never CLI probes.
+  return writeNodeAgent(path.join(dir, name), `#!${process.execPath}
+const fs = require('node:fs');
+const settings = ${JSON.stringify(env)};
+const retry = ${JSON.stringify(retry ?? null)};
+const isRun = process.argv[2] === 'agent' && process.argv[3] === 'run';
+if (isRun && retry) {
+  const counterPath = ${JSON.stringify(counterPath)};
+  const attempt = fs.existsSync(counterPath) ? Number(fs.readFileSync(counterPath, 'utf8')) : 0;
+  fs.writeFileSync(counterPath, String(attempt + 1));
+  Object.assign(settings, attempt < retry.initialAttempts ? retry.initial : retry.subsequent);
+}
+for (const [key, value] of Object.entries(settings)) {
+  if (value === null) delete process.env[key];
+  else process.env[key] = value;
+}
+if (isRun && (settings.FAKE_VELA_STALL_AFTER_PROMPT || settings.FAKE_VELA_EXIT_DELAY_AFTER_EOF_MS)) {
+  ${holdTestAgent}
+}
+import(${JSON.stringify(FAKE_VELA)});
+`);
 }
 
-async function writeHeartbeatStallingVela(
+function writeFatalThenSuccessfulVela(dir: string, name: string): Promise<string> {
+  return writeVela(dir, name, { FAKE_VELA_REQUIRE_SET_MODEL: '0' }, {
+    initialAttempts: 1,
+    initial: { FAKE_VELA_PROMPT_ERROR: 'transient fatal RPC close' },
+    subsequent: {},
+  });
+}
+
+function writeHeartbeatStallingVela(
   dir: string,
   name: string,
   stallAttempts: number,
   successfulPromptDelayMs = 0,
 ): Promise<string> {
-  const bin = path.join(dir, name);
-  const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/bin/sh
-unset FAKE_VELA_STALL_AFTER_PROMPT
-unset FAKE_VELA_PROMPT_RESULT_DELAY_MS
-if [ "$1" = "agent" ] && [ "$2" = "run" ]; then
-  attempts=0
-  if [ -f ${JSON.stringify(counterPath)} ]; then
-    attempts=$(tr -dc '0-9' < ${JSON.stringify(counterPath)})
-  fi
-  echo $((attempts + 1)) > ${JSON.stringify(counterPath)}
-  if [ "$attempts" -lt ${String(stallAttempts)} ]; then
-    export FAKE_VELA_STALL_AFTER_PROMPT=1
-  elif [ ${String(successfulPromptDelayMs)} -gt 0 ]; then
-    export FAKE_VELA_PROMPT_RESULT_DELAY_MS=${String(successfulPromptDelayMs)}
-  fi
-fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  return writeVela(dir, name, {
+    FAKE_VELA_STALL_AFTER_PROMPT: null,
+    FAKE_VELA_PROMPT_RESULT_DELAY_MS: null,
+  }, {
+    initialAttempts: stallAttempts,
+    initial: { FAKE_VELA_STALL_AFTER_PROMPT: '1' },
+    subsequent: successfulPromptDelayMs > 0
+      ? { FAKE_VELA_PROMPT_RESULT_DELAY_MS: String(successfulPromptDelayMs) }
+      : {},
+  });
 }
 
-async function writeTitleOnlyVela(
+function writeTitleOnlyVela(
   dir: string,
   name: string,
   stallFirstAttempt: boolean,
 ): Promise<string> {
-  const bin = path.join(dir, name);
-  const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/bin/sh
-unset FAKE_VELA_STALL_AFTER_PROMPT FAKE_VELA_TEXT_BEFORE_STALL
-unset FAKE_VELA_OMIT_PROMPT_USAGE FAKE_VELA_STAY_ALIVE_AFTER_PROMPT_MS
-if [ "$1" = "agent" ] && [ "$2" = "run" ]; then
-  attempts=0
-  if [ -f ${JSON.stringify(counterPath)} ]; then
-    attempts=$(tr -dc '0-9' < ${JSON.stringify(counterPath)})
-  fi
-  echo $((attempts + 1)) > ${JSON.stringify(counterPath)}
-  export FAKE_VELA_TEXT='<od-title>Generated title</od-title>'
-  if [ ${stallFirstAttempt ? '1' : '0'} -eq 1 ] && [ "$attempts" -eq 0 ]; then
-    export FAKE_VELA_TEXT_BEFORE_STALL=1
-    export FAKE_VELA_STALL_AFTER_PROMPT=1
-  elif [ ${stallFirstAttempt ? '1' : '0'} -eq 1 ]; then
-    export FAKE_VELA_TEXT='<od-title>Recovered title</od-title>Recovered answer.'
-  else
-    export FAKE_VELA_OMIT_PROMPT_USAGE=1
-    export FAKE_VELA_STAY_ALIVE_AFTER_PROMPT_MS=250
-  fi
-fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_VELA)} "$@"
-`, 'utf8');
-  await chmod(bin, 0o755);
-  return bin;
+  const title = '<od-title>Generated title</od-title>';
+  const clean = {
+    FAKE_VELA_TEXT: title,
+    FAKE_VELA_OMIT_PROMPT_USAGE: '1',
+    FAKE_VELA_STAY_ALIVE_AFTER_PROMPT_MS: '250',
+  };
+  return writeVela(dir, name, {
+    FAKE_VELA_STALL_AFTER_PROMPT: null,
+    FAKE_VELA_TEXT_BEFORE_STALL: null,
+    FAKE_VELA_OMIT_PROMPT_USAGE: null,
+    FAKE_VELA_STAY_ALIVE_AFTER_PROMPT_MS: null,
+  }, {
+    initialAttempts: 1,
+    initial: stallFirstAttempt
+      ? { FAKE_VELA_TEXT: title, FAKE_VELA_TEXT_BEFORE_STALL: '1', FAKE_VELA_STALL_AFTER_PROMPT: '1' }
+      : clean,
+    subsequent: stallFirstAttempt
+      ? { FAKE_VELA_TEXT: '<od-title>Recovered title</od-title>Recovered answer.' }
+      : clean,
+  });
 }
 
 async function writeStreamErrorThenSuccessfulOpenCode(dir: string, name: string): Promise<string> {
-  const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const bin = await writeNodeAgent(path.join(dir, name), `#!/usr/bin/env node
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
 const counterPath = ${JSON.stringify(counterPath)};
@@ -920,8 +916,7 @@ if (attempts === 0) {
   }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
   return bin;
 }
 
@@ -929,10 +924,9 @@ async function writeStallingClaude(
   dir: string,
   name: string,
 ): Promise<{ bin: string; argsLogPath: string }> {
-  const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const bin = await writeNodeAgent(path.join(dir, name), `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const argsLogPath = ${JSON.stringify(argsLogPath)};
@@ -956,6 +950,7 @@ if (attempts === 0) {
   // inactivity watchdog window so the daemon classifies a silent first-token
   // stall. Exit cleanly when the watchdog SIGTERMs us (default Node behavior),
   // and keep a long fallback timer so we never self-exit before the watchdog.
+  ${holdTestAgent}
   setTimeout(() => process.exit(0), 60000);
 } else {
   console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-retry-test' }));
@@ -969,8 +964,7 @@ if (attempts === 0) {
   }));
   setTimeout(() => process.exit(0), 20);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
   return { bin, argsLogPath };
 }
 
@@ -979,11 +973,10 @@ async function writePostToolStallingClaude(
   name: string,
   firstTokenStall = false,
 ): Promise<{ bin: string; argsLogPath: string; promptLogPath: string }> {
-  const bin = path.join(dir, name);
   const counterPath = path.join(dir, `${name}-attempts`);
   const argsLogPath = path.join(dir, `${name}-args.jsonl`);
   const promptLogPath = path.join(dir, `${name}-prompts.jsonl`);
-  await writeFile(bin, `#!/usr/bin/env node
+  const bin = await writeNodeAgent(path.join(dir, name), `#!/usr/bin/env node
 const fs = require('node:fs');
 const counterPath = ${JSON.stringify(counterPath)};
 const argsLogPath = ${JSON.stringify(argsLogPath)};
@@ -1009,6 +1002,7 @@ process.stdin.on('data', (chunk) => {
 });
 const postToolAttempt = firstTokenStall ? 1 : 0;
 if (firstTokenStall && attempts === 0) {
+  ${holdTestAgent}
   setTimeout(() => process.exit(0), 60000);
 } else if (attempts === postToolAttempt) {
   console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-post-tool-stall' }));
@@ -1026,6 +1020,7 @@ if (firstTokenStall && attempts === 0) {
       content: [{ type: 'tool_result', tool_use_id: 'tool-post-tool', content: 'completed once', is_error: false }]
     }
   }));
+  ${holdTestAgent}
   setTimeout(() => process.exit(0), 60000);
 } else {
   setTimeout(() => {
@@ -1041,8 +1036,7 @@ if (firstTokenStall && attempts === 0) {
     setTimeout(() => process.exit(0), 20);
   }, 100);
 }
-`, 'utf8');
-  await chmod(bin, 0o755);
+`);
   return { bin, argsLogPath, promptLogPath };
 }
 

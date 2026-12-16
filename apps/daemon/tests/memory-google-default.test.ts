@@ -1,55 +1,33 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { extractWithLLM } from '../src/memory-llm.js';
 import { memoryDir, writeMemoryConfig } from '../src/memory.js';
-import { __resetExtractionsForTests } from '../src/memory-extractions.js';
+import { __resetExtractionsForTests, listExtractions } from '../src/memory-extractions.js';
+import { memoryProvider, useMemoryHost } from './helpers/memory-host.js';
 
 const dataDir = path.join(process.env.OD_DATA_DIR as string, 'memory-google-default-test');
-const originalFetch = globalThis.fetch;
+const generate = useMemoryHost();
 
 beforeEach(async () => {
   await fsp.rm(memoryDir(dataDir), { recursive: true, force: true });
   __resetExtractionsForTests();
-  // Chat auto-extraction defaults OFF product-wide; this spec covers the
-  // provider auto-pick inside the extractor, so opt in explicitly.
   await writeMemoryConfig(dataDir, { chatExtractionEnabled: true });
 });
 
-afterEach(() => {
-  globalThis.fetch = originalFetch;
-});
-
-describe('memory-llm Google fast-model default', () => {
-  it('uses gemini-3.5-flash (not a shut-down 2.0 model) when chatProvider omits a model', async () => {
-    let capturedUrl: string | null = null;
-
-    globalThis.fetch = async (input: Parameters<typeof fetch>[0]) => {
-      const url =
-        typeof input === 'string'
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : (input as Request).url;
-      capturedUrl = url;
-      // Return a valid Google Gemini response shape so extractWithLLM can parse it.
-      return new Response(
-        JSON.stringify({
-          candidates: [{ content: { parts: [{ text: '{"entries":[]}' }] } }],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
+describe('memory extraction with a legacy Google chat provider', () => {
+  it('leaves model selection to Nimi when chatProvider omits a model', async () => {
+    const signal = new AbortController().signal;
     await extractWithLLM(
       dataDir,
       { userMessage: 'I prefer dark mode.', assistantMessage: 'Noted.' },
       {
+        signal,
         projectRoot: null,
         chatAgentId: null,
         chatProvider: {
           provider: 'google',
-          apiKey: 'AQ.TestKeyForUnitTests01234567890123456789012',
+          apiKey: 'google-test-key',
           baseUrl: 'https://generativelanguage.googleapis.com',
           apiVersion: '',
           model: '',
@@ -57,8 +35,14 @@ describe('memory-llm Google fast-model default', () => {
       },
     );
 
-    expect(capturedUrl).not.toBeNull();
-    expect(capturedUrl).toContain('gemini-3.5-flash');
-    expect(capturedUrl).not.toContain('gemini-2.0-flash');
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('memory extractor'),
+      expect.stringContaining('I prefer dark mode.'),
+      signal,
+    );
+    expect(JSON.stringify(generate.mock.calls)).not.toMatch(/google-test-key|googleapis\.com|gemini-/i);
+    expect(listExtractions()[0]).toMatchObject({
+      phase: 'success', provider: memoryProvider, proposedCount: 0, writtenCount: 0,
+    });
   });
 });

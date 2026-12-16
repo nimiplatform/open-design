@@ -214,9 +214,22 @@ describe('renderVelaImage', () => {
     prompt: 'a portrait in the style of a specific living artist',
     quality: undefined,
     resolution: undefined,
-    wireModel: undefined,
+    wireModel: 'seedream-5.0-pro',
     workspaceId: 'team-1',
-  } as unknown as Parameters<typeof renderVelaImage>[0];
+  } satisfies Parameters<typeof renderVelaImage>[0];
+
+  // The Nimi catalog has no static Vela entries. Let the adapter discover
+  // its fixture model before exercising generation and recovery failures.
+  type Runner = NonNullable<Parameters<typeof renderVelaImage>[1]>;
+  function withCatalog(command: Runner): Runner {
+    return async (args, options) => {
+      if (args[0] === 'media' && args[1] === 'models') {
+        expect(args).toEqual(['media', 'models', '--json']);
+        return JSON.stringify({ models: [{ kind: 'image', model: input.model }] });
+      }
+      return command(args, options);
+    };
+  }
 
   it('surfaces a content-safety refusal as a typed VelaMediaError', async () => {
     const runCommand = (async () => {
@@ -228,9 +241,9 @@ describe('renderVelaImage', () => {
           retryable: false,
         }),
       );
-    }) as unknown as Parameters<typeof renderVelaImage>[1];
+    }) as unknown as Runner;
 
-    const thrown = await renderVelaImage(input, runCommand).catch(
+    const thrown = await renderVelaImage(input, withCatalog(runCommand)).catch(
       (error: unknown) => error,
     );
 
@@ -246,7 +259,7 @@ describe('renderVelaImage', () => {
 				new Error('Command failed: vela media models --json Error: unknown command "media" for "vela"'),
 				{ code: 1 },
 			);
-		}) as unknown as Parameters<typeof renderVelaImage>[1];
+		}) as unknown as Runner;
 
 		const thrown = await renderVelaImage(
 			{ ...input, aspect: '1:1' },
@@ -262,9 +275,9 @@ describe('renderVelaImage', () => {
     const original = failedCommand('vela: connection refused\n');
     const runCommand = (async () => {
       throw original;
-    }) as unknown as Parameters<typeof renderVelaImage>[1];
+    }) as unknown as Runner;
 
-    const thrown = await renderVelaImage(input, runCommand).catch(
+    const thrown = await renderVelaImage(input, withCatalog(runCommand)).catch(
       (error: unknown) => error,
     );
 
@@ -300,9 +313,9 @@ describe('renderVelaImage', () => {
         });
       }
       throw new Error(`unexpected command: ${args.join(' ')}`);
-    }) as unknown as Parameters<typeof renderVelaImage>[1];
+    }) as unknown as Runner;
 
-    const result = await renderVelaImage(input, runCommand);
+    const result = await renderVelaImage(input, withCatalog(runCommand));
 
     expect(result.bytes).toEqual(Buffer.from('recovered-image'));
     expect(
@@ -334,9 +347,9 @@ describe('renderVelaImage', () => {
     const runCommand = (async (args: string[]) => {
       calls.push(args);
       throw original;
-    }) as unknown as Parameters<typeof renderVelaImage>[1];
+    }) as unknown as Runner;
 
-    const thrown = await renderVelaImage(input, runCommand).catch(
+    const thrown = await renderVelaImage(input, withCatalog(runCommand)).catch(
       (error: unknown) => error,
     );
 
@@ -363,9 +376,9 @@ describe('renderVelaImage', () => {
       calls.push(args);
       if (calls.length === 1) throw initialFailure;
       throw recoveryFailure;
-    }) as unknown as Parameters<typeof renderVelaImage>[1];
+    }) as unknown as Runner;
 
-    const thrown = await renderVelaImage(input, runCommand).catch(
+    const thrown = await renderVelaImage(input, withCatalog(runCommand)).catch(
       (error: unknown) => error,
     );
 

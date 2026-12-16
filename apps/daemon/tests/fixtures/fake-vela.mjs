@@ -535,6 +535,7 @@ stdin.on('end', () => {
 // handler above ignores login mode so delayed login tests can keep this
 // process alive without opening the ACP stdio bridge.
 function loginAndExit() {
+  if (env.FAKE_VELA_LOGIN_PID_FILE) writeFileSync(env.FAKE_VELA_LOGIN_PID_FILE, String(process.pid));
   const completionReceipt = argv.includes('--completion-receipt=stdin-v1');
   if (completionReceipt) stdout.write('OPEN_DESIGN_AMR_AUTH_COMPLETION\tstdin-v1\n');
   const logLoginLifecycle = (event) => {
@@ -582,7 +583,9 @@ function loginAndExit() {
       const grandchild = spawnChild(
         process.execPath,
         ['-e', `setTimeout(() => process.stdout.write(${JSON.stringify(activationBlock)}), ${delayMs})`],
-        { stdio: ['ignore', stdout, stderr] },
+        // Windows otherwise ends this short-lived writer with its parent,
+        // before the test can observe stdout draining between exit and close.
+        { stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform === 'win32', windowsHide: true },
       );
       grandchild.unref();
       exit(0);

@@ -32,12 +32,13 @@
  * task),**绝不能去解析模型那句话说了什么** —— 文案是产品文案,改一次判据就静默失效。
  *
  * 层次:daemon HTTP 边界(`startServer` 起真 daemon,真 `POST /api/chat`,真
- * `POST /api/tools/media/generate`),provider 是本地起的一个**必定 400** 的
- * OpenAI 兼容端点。断言全部落在可观察的 run 终态字段上,不碰 CSS/DOM。
+ * `POST /api/tools/media/generate`)。测试只替换 Nimi 宿主的媒体响应，检查实际任务、
+ * 回合终态和项目中的 PNG 字节。
  */
 
 import type http from 'node:http';
-import { createServer } from 'node:http';
+import { DESIGN_MEDIA_SLOTS } from '@open-design/contracts';
+import * as nimiHost from '../src/nimi-host-client.js';
 import { randomUUID } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,12 +63,11 @@ const S22_APOLOGY =
 
 let baseUrl: string;
 let server: http.Server;
-let providerServer: http.Server;
-let providerUrl: string;
+const failedMedia = 'Test workspace refused media generation';
 const tempDirs: string[] = [];
 
 interface TurnPlan {
-  /** 派发一次媒体生成。`prompt` 以 `fail` 开头时 provider 必定 400。 */
+  /** 测试宿主拒绝以 fail 开头的媒体请求。 */
   media?: { prompt: string; output: string };
   /** 最后一次 TodoWrite 快照。 */
   todos?: Array<{ content: string; status: string }>;
@@ -117,7 +117,7 @@ process.stdin.on('error', () => {});
         headers: auth,
         body: JSON.stringify({
           surface: 'image',
-          model: 'custom-image',
+          model: ${JSON.stringify(DESIGN_MEDIA_SLOTS.image.id)},
           prompt: media.prompt,
           output: media.output,
         }),
@@ -291,68 +291,24 @@ describe('a media generation the host watched fail reaches its run terminal', ()
     // This suite exercises the legacy od-done protocol. OD Next's keyed
     // planning/production stages have separate coordinator and browser cases.
     vi.stubEnv('OD_NEXT_STRATEGY_ROLLOUT', 'off');
-    // An OpenAI-compatible image endpoint that fails on demand. 400 is the
-    // production status and is deliberately NOT in the retry set (429/503), so
-    // the failure is one round-trip rather than a timing bet.
-    providerServer = createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => {
-        body += chunk;
-      });
-      req.on('end', () => {
-        let fails = false;
-        try {
-          fails = String(JSON.parse(body)?.prompt ?? '').startsWith('fail');
-        } catch {
-          fails = false;
-        }
-        if (fails) {
-          res.writeHead(400, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({
-            error: { message: 'download media content: Get https://…s3…/[REDACTED]' },
-          }));
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ data: [{ b64_json: ONE_BY_ONE_PNG_B64 }] }));
-      });
+    vi.spyOn(nimiHost, 'callDesignHost').mockImplementation(async (operation, input) => {
+      if (operation !== 'media.generate') throw new Error('Unexpected host operation');
+      const request = input as { prompt: string; surface: string };
+      if (request.surface !== 'image') throw new Error('Expected an image request');
+      if (request.prompt.startsWith('fail')) throw new Error(failedMedia);
+      return { mime: 'image/png', base64: ONE_BY_ONE_PNG_B64 };
     });
-    await new Promise<void>((done) => providerServer.listen(0, '127.0.0.1', () => done()));
-    const address = providerServer.address();
-    if (!address || typeof address === 'string') throw new Error('provider server has no port');
-    providerUrl = `http://127.0.0.1:${address.port}/v1`;
-
-    // Keep the provider credential out of the shared vitest data dir.
-    const configDir = await fsp.mkdtemp(join(tmpdir(), 'od-media-fail-config-'));
-    tempDirs.push(configDir);
-    vi.stubEnv('OD_MEDIA_CONFIG_DIR', configDir);
-
     const started = (await startServer({ port: 0, returnServer: true })) as {
       url: string;
       server: http.Server;
     };
     baseUrl = started.url;
     server = started.server;
-
-    const configured = await fetch(`${baseUrl}/api/media/config`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        providers: {
-          'custom-image': {
-            apiKey: 'media-failure-test-key',
-            baseUrl: providerUrl,
-            model: 'failing-image-model',
-          },
-        },
-      }),
-    });
-    expect(configured.ok, 'the custom-image provider must be configured').toBe(true);
   }, 60_000);
 
   afterAll(async () => {
     if (server) await new Promise<void>((done) => server.close(() => done()));
-    if (providerServer) await new Promise<void>((done) => providerServer.close(() => done()));
+    vi.restoreAllMocks();
     for (const dir of tempDirs.splice(0)) {
       await fsp.rm(dir, { recursive: true, force: true });
     }
@@ -385,7 +341,10 @@ describe('a media generation the host watched fail reaches its run terminal', ()
     ).toEqual([taskId]);
     const failure = terminal.mediaTaskFailures![0]!;
     expect(failure.surface).toBe('image');
-    expect(failure.model).toBe('custom-image');
+    expect(failure.model).toBe(DESIGN_MEDIA_SLOTS.image.id);
+    expect(nimiHost.callDesignHost).toHaveBeenCalledWith('media.generate', expect.objectContaining({
+      surface: 'image', prompt: 'fail: a poster nobody will get',
+    }), expect.any(AbortSignal));
     expect(failure.error.message, '失败原因没有跟着回流,错误卡没有东西可显示').toBeTruthy();
   }, 90_000);
 
@@ -423,7 +382,7 @@ describe('a media generation the host watched fail reaches its run terminal', ()
    * 同一条路、同一个 provider、同一枚完成标记,只是生图这次真的成功了。
    */
   it('leaves a genuinely delivered turn alone', async () => {
-    const { terminal, narration } = await runTurn({
+    const { terminal, narration, projectId } = await runTurn({
       media: { prompt: 'ok: a poster that lands', output: 'delivered.png' },
       todos: [{ content: '生成海报', status: 'completed' }],
       emitDoneMarker: true,
@@ -438,6 +397,9 @@ describe('a media generation the host watched fail reaches its run terminal', ()
     expect(terminal.status).toBe('succeeded');
     expect(terminal.endedWithUnfinishedWork).toBe(false);
     expect(terminal.mediaTaskFailures ?? []).toEqual([]);
+    const saved = await fetch(`${baseUrl}/api/projects/${projectId}/raw/delivered.png`);
+    expect(saved.ok).toBe(true);
+    expect(Buffer.from(await saved.arrayBuffer())).toEqual(Buffer.from(ONE_BY_ONE_PNG_B64, 'base64'));
   }, 90_000);
 
   /**

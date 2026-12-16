@@ -1118,10 +1118,10 @@ describe('ProjectView conversation run isolation', () => {
 
       renderProjectView(renderConfig, project, renderAgents);
 
-      await waitFor(() =>
-        expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'),
-      );
-      expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false);
+      await waitFor(() => {
+        expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a');
+        expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false);
+      });
       fireEvent.click(screen.getByTestId('send-message'));
 
       await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
@@ -1259,7 +1259,7 @@ describe('ProjectView conversation run isolation', () => {
     await waitFor(() =>
       expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'),
     );
-    expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false);
+    await waitFor(() => expect(screen.getByTestId('send-message')).toHaveProperty('disabled', false));
     fireEvent.click(screen.getByTestId('send-message'));
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
     expect(fetchAmrWalletSnapshot).not.toHaveBeenCalled();
@@ -1831,6 +1831,7 @@ describe('ProjectView conversation run isolation', () => {
     renderProjectView();
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
 
     fireEvent.click(screen.getByTestId('new-conversation'));
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-c'));
@@ -2014,6 +2015,7 @@ describe('ProjectView conversation run isolation', () => {
 
     await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe('conv-a'));
 
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
     fireEvent.click(screen.getByTestId('new-conversation'));
     fireEvent.click(screen.getByTestId('new-conversation'));
 
@@ -2566,29 +2568,16 @@ describe('ProjectView conversation run isolation', () => {
   });
 
   it('ignores completion side effects when the interrupted run reports canceled and done late', async () => {
-    const queuedSend = {
-      id: 'queued-1',
-      conversationId: 'conv-a',
-      prompt: 'hello from c',
-      attachments: [],
-      commentAttachments: [],
-      createdAt: 1,
-    };
-    window.localStorage.setItem(
-      'od:chat-queued-sends:project-1:v1',
-      JSON.stringify([queuedSend]),
-    );
-
     conversationAMessages = [];
     fetchPreviewComments.mockResolvedValue([previewComment]);
     const daemonRuns: Array<{
-      handlers: { onDone: (fullText?: string) => void };
+      handlers: { onDelta: (delta: string) => void; onDone: (fullText?: string) => void };
       onRunCreated?: (runId: string) => void;
       onRunStatus?: (status: NonNullable<ChatMessage['runStatus']>) => void;
     }> = [];
     streamViaDaemon.mockImplementation(async (input: unknown) => {
       const options = input as {
-        handlers: { onDone: (fullText?: string) => void };
+        handlers: { onDelta: (delta: string) => void; onDone: (fullText?: string) => void };
         onRunCreated?: (runId: string) => void;
         onRunStatus?: (status: NonNullable<ChatMessage['runStatus']>) => void;
       };
@@ -2613,7 +2602,11 @@ describe('ProjectView conversation run isolation', () => {
 
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
-    await waitFor(() => expect(screen.getByTestId('send-queued-0')).toBeTruthy());
+    // Stage the replacement only after the first turn owns the stream.
+    // Restoring a queue at mount can legitimately send it before that turn.
+    fireEvent.click(screen.getByTestId('send-message-alt'));
+    await waitFor(() => expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from c'));
+    expect(streamViaDaemon).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('send-queued-0'));
 
@@ -2634,6 +2627,7 @@ describe('ProjectView conversation run isolation', () => {
     fetchProjectFiles.mockClear();
 
     await act(async () => {
+      daemonRuns[1]?.handlers.onDelta('First half. ');
       daemonRuns[0]?.onRunStatus?.('canceled');
       daemonRuns[0]?.handlers.onDone('interrupted done');
       await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -2659,22 +2653,22 @@ describe('ProjectView conversation run isolation', () => {
         expect.objectContaining({ role: 'user', content: 'hello from c' }),
       ]),
     }));
+
+    // The superseded run's late terminal must not discard either the pending
+    // prefix or later output from the new controller.
+    await act(async () => {
+      daemonRuns[1]?.handlers.onDelta('Second half.');
+      daemonRuns[1]?.onRunStatus?.('succeeded');
+      daemonRuns[1]?.handlers.onDone('First half. Second half.');
+    });
+    await waitFor(() => {
+      const writes = saveMessage.mock.calls.map((call) => call[2] as ChatMessage)
+        .filter((message) => message.runId === 'run-2');
+      expect(writes.at(-1)).toMatchObject({ runStatus: 'succeeded', content: 'First half. Second half.' });
+    });
   });
 
   it('does not surface a stale failure banner when the interrupted run errors late', async () => {
-    const queuedSend = {
-      id: 'queued-1',
-      conversationId: 'conv-a',
-      prompt: 'hello from c',
-      attachments: [],
-      commentAttachments: [],
-      createdAt: 1,
-    };
-    window.localStorage.setItem(
-      'od:chat-queued-sends:project-1:v1',
-      JSON.stringify([queuedSend]),
-    );
-
     conversationAMessages = [];
     const daemonRuns: Array<{
       handlers: { onDone: (fullText?: string) => void; onError: (err: Error) => void };
@@ -2704,7 +2698,12 @@ describe('ProjectView conversation run isolation', () => {
     fireEvent.click(screen.getByTestId('send-message'));
 
     await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.getByTestId('send-queued-0')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('streaming-state').textContent).toBe('streaming'));
+    // Stage the replacement only after the first turn owns the stream.
+    // Restoring a queue at mount can legitimately send it before that turn.
+    fireEvent.click(screen.getByTestId('send-message-alt'));
+    await waitFor(() => expect(screen.getByTestId('send-queued-0').textContent).toBe('hello from c'));
+    expect(streamViaDaemon).toHaveBeenCalledTimes(1);
 
     // Interrupt: send-now stops the first run and flushes the queued send.
     fireEvent.click(screen.getByTestId('send-queued-0'));

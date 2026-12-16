@@ -35,6 +35,7 @@ interface WatcherEntry {
   ready: Promise<void>;
   subscribers: Set<ProjectWatchCallback>;
   closing: Promise<void> | null;
+  reopen?: () => Promise<void>;
 }
 type WatcherFactory = (dir: string, opts: Required<Pick<ProjectWatcherOptions, 'ignored' | 'awaitWriteFinish'>>) => WatcherEntry;
 
@@ -59,6 +60,7 @@ export const DEFAULT_AWAIT_WRITE_FINISH = {
 };
 
 const registry = new Map<string, WatcherEntry>();
+const replacements = new Map<string, Promise<void>>();
 const PREFERS_POLLING = process.env.OD_WATCHER_USE_POLLING === '1' || process.env.CHOKIDAR_USEPOLLING === '1';
 
 function isPollingFallbackError(err: unknown): boolean {
@@ -153,8 +155,52 @@ function makeEntry(dir: string, opts: Required<Pick<ProjectWatcherOptions, 'igno
   };
 
   attachWatcher(entry.watcher);
+  entry.reopen = () => {
+    entry.closing = null;
+    readyResolved = false;
+    entry.ready = new Promise<void>((resolve) => { resolveReady = resolve; });
+    entry.watcher = createWatcher(dir, opts, usingPollingFallback);
+    attachWatcher(entry.watcher);
+    return entry.ready;
+  };
 
   return entry;
+}
+
+function closeWatcher(entry: WatcherEntry): Promise<void> {
+  // Closing a starting watcher removes its ready handler. Let the scan
+  // settle first, including when the last subscriber leaves during a swap.
+  entry.closing ??= entry.ready.then(() => entry.watcher.close());
+  return entry.closing;
+}
+
+/**
+ * A directory swap replaces the watched inode. On Windows open handles to
+ * its children can also block the rename. Pause all subscribers together
+ * until the complete new tree (or the rolled-back tree) is back in place.
+ */
+export async function pauseProjectWatch(dir: string): Promise<() => Promise<void>> {
+  if (replacements.has(dir)) {
+    throw Object.assign(new Error('Project directory is being updated'), { code: 'PROJECT_BUSY' });
+  }
+  let release!: () => void;
+  replacements.set(dir, new Promise<void>((resolve) => { release = resolve; }));
+  const entry = registry.get(dir);
+  try {
+    if (entry) await closeWatcher(entry);
+  } catch (error) {
+    replacements.delete(dir);
+    release();
+    throw error;
+  }
+  return async () => {
+    try {
+      if (entry && entry.subscribers.size && registry.get(dir) === entry) await entry.reopen?.();
+    } finally {
+      replacements.delete(dir);
+      release();
+    }
+  };
 }
 
 /**
@@ -177,32 +223,43 @@ export function subscribe(projectsRoot: string, projectId: string, onEvent: Proj
   const dir = opts.metadata
     ? resolveProjectDir(projectsRoot, projectId, opts.metadata)
     : projectDir(projectsRoot, projectId);
-  const key = dir;
-
-  let entry = registry.get(key);
-  if (!entry) {
-    const factory = opts._watcherFactory || makeEntry;
-    entry = factory(dir, {
-      ignored: opts.ignored ?? makeIgnored(dir),
-      awaitWriteFinish: opts.awaitWriteFinish ?? DEFAULT_AWAIT_WRITE_FINISH,
-    });
-    registry.set(key, entry);
-  }
-  entry.subscribers.add(onEvent);
-
+  let entry: WatcherEntry | undefined;
   let unsubscribed = false;
+  const attach = (): Promise<void> => {
+    if (unsubscribed) return Promise.resolve();
+    const current = registry.get(dir);
+    const pending = replacements.get(dir) ?? current?.closing;
+    if (pending) return pending.then(attach);
+    entry = current;
+    if (!entry) {
+      const factory = opts._watcherFactory || makeEntry;
+      entry = factory(dir, {
+        ignored: opts.ignored ?? makeIgnored(dir),
+        awaitWriteFinish: opts.awaitWriteFinish ?? DEFAULT_AWAIT_WRITE_FINISH,
+      });
+      registry.set(dir, entry);
+    }
+    entry.subscribers.add(onEvent);
+    return entry.ready;
+  };
+  const ready = attach();
   const unsubscribe = async () => {
     if (unsubscribed) return;
     unsubscribed = true;
+    if (!entry) return;
     entry.subscribers.delete(onEvent);
     if (entry.subscribers.size === 0) {
-      registry.delete(key);
-      if (!entry.closing) entry.closing = entry.watcher.close();
-      await entry.closing;
+      // A request can race the SSE disconnect without awaiting it. Keep
+      // the closing handle discoverable by directory swaps until it closes.
+      try {
+        await closeWatcher(entry);
+      } finally {
+        if (registry.get(dir) === entry) registry.delete(dir);
+      }
     }
   };
 
-  return { unsubscribe, ready: entry.ready || Promise.resolve() };
+  return { unsubscribe, ready };
 }
 
 /** Test-only: drop all watchers. */

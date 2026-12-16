@@ -403,8 +403,23 @@ function run() {
 
 async function writeFakeBrowserExecutable(root: string): Promise<string> {
   const binDir = join(root, 'fake-browser');
-  const executable = join(binDir, 'chrome');
   await mkdir(binDir, { recursive: true });
+  if (process.platform === 'win32') {
+    // The broker spawns the browser directly and owns its process. Windows
+    // cannot execute a shebang, and a cmd wrapper would orphan the child.
+    const compiler = join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
+    const source = join(binDir, 'BrowserFixture.cs');
+    const executable = join(binDir, 'chrome.exe');
+    await writeFile(source, `class BrowserFixture {
+  public static void Main() {
+    System.Console.Error.WriteLine("DevTools listening on ws://127.0.0.1:65534/devtools/browser/web-clone-e2e");
+    System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
+  }
+}`);
+    await execFileAsync(compiler, ['/nologo', '/out:' + executable, source], { windowsHide: true });
+    return executable;
+  }
+  const executable = join(binDir, 'chrome');
   await writeFile(
     executable,
     [

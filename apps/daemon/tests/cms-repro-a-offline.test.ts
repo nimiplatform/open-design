@@ -15,7 +15,6 @@ function createTouchpointContentCache(directory: string) {
   fixtureCaches.set(directory, cache);
   return cache;
 }
-afterEach(() => { for (const cache of fixtureCaches.values()) cache.close(); fixtureCaches.clear(); });
 // Cold persisted-state probes use a separate root so continuing current-process
 // ticket/fence assertions cannot accidentally compete with a second owner.
 function replayFromDisk(candidate: typeof key, reason: Parameters<ReturnType<typeof createCache>['replayOffline']>[1]) {
@@ -56,7 +55,12 @@ beforeEach(() => {
   vi.setSystemTime(T0);
   dataDir = mkdtempSync(path.join(tmpdir(), "cms-repro-a-"));
 });
-afterEach(() => { vi.useRealTimers(); rmSync(dataDir, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const cache of fixtureCaches.values()) cache.close();
+  fixtureCaches.clear();
+  vi.useRealTimers();
+  rmSync(dataDir, { recursive: true, force: true });
+});
 
 describe("OPEND-3436 offline cache acceptance", () => {
   it("AC1 persists all schedule fields, identities, fetch time and complete bytes across restart", () => {

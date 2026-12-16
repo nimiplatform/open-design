@@ -393,7 +393,26 @@ describe('App onboarding completion persistence', () => {
     });
   });
 
-  it('persists the Cloud reset without discarding BYOK and returns to onboarding', async () => {
+  it('keeps the Nimi runtime across collaboration sign-out and sign-in', async () => {
+    mockedLoadConfig.mockReturnValue({ ...returningUserConfig(), agentId: 'nimi' });
+    mockedFetchDaemonConfig.mockResolvedValue({ onboardingCompleted: true });
+    render(<App />);
+    await waitFor(() => expect(mockedSyncConfigToDaemon).toHaveBeenCalled());
+    await act(async () => { await entryViewCapture.activeSignOut?.(); });
+
+    expect(await navigatedToOnboarding()).toBe(true);
+    expect(screen.getByTestId('agent-id').textContent).toBe('nimi');
+    expect(mockedSyncConfigToDaemon).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentId: 'nimi', mode: 'daemon', onboardingCompleted: false }),
+      { allowOnboardingReset: true },
+    );
+
+    act(() => entryViewCapture.firstCompleteOnboarding?.());
+    expect(screen.getByTestId('agent-id').textContent).toBe('nimi');
+    expect(screen.getByTestId('onboarding-completed').textContent).toBe('true');
+  });
+
+  it('keeps the hydrated Nimi runtime and unrelated preferences during the Cloud reset', async () => {
     mockedLoadConfig.mockReturnValue({
       ...returningUserConfig(),
       mode: 'api',
@@ -416,20 +435,21 @@ describe('App onboarding completion persistence', () => {
 
     await waitFor(() => {
       expect(entryViewCapture.activeSignOut).toEqual(expect.any(Function));
+      expect(screen.getByTestId('agent-id').textContent).toBe('nimi');
     });
     await act(async () => {
       await entryViewCapture.activeSignOut?.();
     });
 
     expect(screen.getByTestId('onboarding-completed').textContent).toBe('false');
-    expect(screen.getByTestId('agent-id').textContent).toBe('none');
+    expect(screen.getByTestId('agent-id').textContent).toBe('nimi');
     expect(screen.getByTestId('api-key').textContent).toBe('persisted-key');
     expect(screen.getByTestId('api-model').textContent).toBe('gpt-5');
     expect(mockedSyncConfigToDaemon).toHaveBeenLastCalledWith(
       expect.objectContaining({
         onboardingCompleted: false,
         mode: 'daemon',
-        agentId: null,
+        agentId: 'nimi',
         apiKey: 'persisted-key',
         model: 'gpt-5',
         agentModels: {},

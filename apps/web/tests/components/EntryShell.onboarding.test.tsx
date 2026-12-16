@@ -318,6 +318,66 @@ beforeEach(() => {
 });
 
 describe('EntryShell settings menu', () => {
+  it('keeps Nimi onboarding link sign-in separate from provider setup', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({
+      loggedIn: true, profile: 'prod', configPath: '/x', user: { id: 'u', email: 'user@example.com' },
+    })) as typeof fetch;
+    const props = renderOnboarding({ config: baseConfig({ agentId: 'nimi' }), agents: [] });
+    const proceed = await screen.findByRole('button', { name: /Continue \(signed in\)/i });
+    expect(screen.queryAllByRole('button', { name: /^(Local AI|API Key)$/i })).toHaveLength(0);
+    fireEvent.click(proceed);
+    await waitFor(() => expect(props.onCompleteOnboarding).toHaveBeenCalledTimes(1));
+    expect(props.onConfigPersist).not.toHaveBeenCalled();
+    expect(props.onModeChange).not.toHaveBeenCalled();
+    expect(props.onAgentChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'failed', 'cancelled'])('returns to Nimi Home after %s collaboration sign-in', async (outcome) => {
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/workspace/directory')) return jsonResponse({ items: [], activeWorkspaceId: null });
+      if (url.endsWith('/api/integrations/vela/status')) {
+        if (outcome === 'unavailable') return jsonResponse({}, 503);
+        return jsonResponse({ loggedIn: false, profile: 'prod', configPath: '/x', user: null });
+      }
+      if (url.endsWith('/api/integrations/vela/login') && init?.method === 'POST') {
+        return outcome === 'failed' ? jsonResponse({}, 503) : jsonResponse({ pid: 123 }, 202);
+      }
+      if (url.endsWith('/api/integrations/vela/login/cancel')) return jsonResponse({ canceled: true, pids: [123] });
+      return jsonResponse({});
+    }) as typeof fetch;
+    const props = renderOnboarding({ config: baseConfig({ agentId: 'nimi' }), agents: [] });
+    if (outcome !== 'unavailable') await clickCloudSignIn();
+    if (outcome === 'cancelled') {
+      const cancel = await screen.findByRole('button', { name: /Cancel sign-in/i });
+      expect(screen.queryByRole('button', { name: 'Home' })).toBeNull();
+      fireEvent.click(cancel);
+    }
+    if (outcome === 'failed') expect(await screen.findByRole('alert')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Home' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/'));
+    expect(screen.queryByRole('heading', { name: 'Welcome to OpenDesign' })).toBeNull();
+    expect(props.onCompleteOnboarding).not.toHaveBeenCalled();
+    expect(props.onConfigPersist).not.toHaveBeenCalled();
+    expect(props.onAgentChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'reauthentication', context: null, failure: 'reauth-required' as const },
+    { name: 'unresolved identity', context: null, failure: 'unavailable' as const },
+    { name: 'team workspace', context: workspaceContextFixture({ workspaceId: 'team', workspaceMemberId: 'member' }) },
+  ])('does not offer the personal Nimi home exit for $name', async ({ context, failure }) => {
+    const workspace = vi.spyOn(workspaceContextModule, 'useWorkspaceContext').mockReturnValue({ context, failure, loading: false });
+    try {
+      globalThis.fetch = vi.fn(async () => jsonResponse({ loggedIn: false, profile: 'prod', configPath: '/x', user: null })) as typeof fetch;
+      renderOnboarding({ config: baseConfig({ agentId: 'nimi' }), agents: [] });
+      await findCloudSignInButton();
+      expect(screen.queryByRole('button', { name: 'Home' })).toBeNull();
+    } finally {
+      workspace.mockRestore();
+    }
+  });
+
   it('opens settings from the signed-out rail without duplicating the footer action', async () => {
     globalThis.fetch = vi.fn(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -1833,7 +1893,7 @@ describe('EntryShell onboarding OpenDesign AMR runtime', () => {
     expect(screen.getByRole('button', { name: /Cancel sign-in/i })).toBeTruthy();
     expect(screen.queryByTestId('onboarding-login-status')).toBeNull();
 
-    await vi.advanceTimersByTimeAsync(5100);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
     const reopen = screen.getByRole('button', { name: 'Reopen' });
     expect(signIn.parentElement?.contains(reopen)).toBe(true);
     expect(screen.queryByTestId('onboarding-login-status')).toBeNull();

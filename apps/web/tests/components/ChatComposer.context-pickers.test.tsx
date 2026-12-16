@@ -972,7 +972,9 @@ describe('ChatComposer context pickers', () => {
       expect(projectPatchBodies()).toHaveLength(1);
     });
     expect(projectPatchBodies()[0]?.metadata?.linkedDirs).toEqual([]);
-    expect(screen.queryByTestId('staged-contexts')?.textContent ?? '').not.toContain('reference-dir');
+    await waitFor(() =>
+      expect(screen.queryByTestId('staged-contexts')?.textContent ?? '').not.toContain('reference-dir'),
+    );
     expect(onProjectMetadataChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({ linkedDirs: [] }),

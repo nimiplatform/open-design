@@ -10,6 +10,7 @@ import {
 import { isCursorAuthFailureText } from '../../src/runtimes/auth.js';
 import { agentCapabilities } from '../../src/runtimes/capabilities.js';
 import { getRememberedLiveModels } from '../../src/runtimes/models.js';
+import { writeNodeAgent } from '../helpers/node-agent.js';
 
 const fsTest = process.platform === 'win32' ? test.skip : test;
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -428,15 +429,24 @@ fsTest('spawnEnvForAgent gives AMR a discovered OpenCode binary under a minimal 
   }
 });
 
-test('resolveAgentExecutable prefers a configured CODEX_BIN override over PATH resolution', () => {
+function withAgentBinDir(dir: string, run: () => Promise<void>) {
+  return withEnvSnapshot(['PATH', 'PATHEXT', 'OD_AGENT_HOME'], () => {
+    process.env.PATH = dir;
+    process.env.OD_AGENT_HOME = dir;
+    // PATH lookup preserves PATHEXT casing. Match writeNodeAgent's .cmd suffix.
+    if (process.platform === 'win32') process.env.PATHEXT = '.EXE;.cmd;.BAT';
+    return run();
+  });
+}
+
+const noopAgent = `#!${process.execPath}\nprocess.exitCode = 0;\n`;
+
+test('resolveAgentExecutable prefers a configured CODEX_BIN override over PATH resolution', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'od-codex-bin-'));
   try {
-    return withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], () => {
-      const configured = join(dir, 'codex-custom');
-      writeFileSync(configured, '#!/bin/sh\nexit 0\n');
-      chmodSync(configured, 0o755);
-      process.env.PATH = '';
-      process.env.OD_AGENT_HOME = dir;
+    await withAgentBinDir(dir, async () => {
+      const configured = await writeNodeAgent(join(dir, 'codex-custom'), noopAgent);
+      await writeNodeAgent(join(dir, 'codex'), noopAgent);
 
       const resolved = resolveAgentExecutable(
         minimalAgentDef({ id: 'codex', bin: 'codex' }),
@@ -450,18 +460,12 @@ test('resolveAgentExecutable prefers a configured CODEX_BIN override over PATH r
   }
 });
 
-test('inspectAgentExecutableResolution reports configured and PATH Codex binaries separately', () => {
+test('inspectAgentExecutableResolution reports configured and PATH Codex binaries separately', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'od-codex-bin-inspect-'));
   try {
-    return withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], () => {
-      const configured = join(dir, 'codex-custom');
-      const fallback = join(dir, 'codex');
-      writeFileSync(configured, '#!/bin/sh\nexit 0\n');
-      writeFileSync(fallback, '#!/bin/sh\nexit 0\n');
-      chmodSync(configured, 0o755);
-      chmodSync(fallback, 0o755);
-      process.env.PATH = dir;
-      process.env.OD_AGENT_HOME = dir;
+    await withAgentBinDir(dir, async () => {
+      const configured = await writeNodeAgent(join(dir, 'codex-custom'), noopAgent);
+      const fallback = await writeNodeAgent(join(dir, 'codex'), noopAgent);
 
       const resolution = inspectAgentExecutableResolution(
         minimalAgentDef({ id: 'codex', bin: 'codex' }),
@@ -479,7 +483,7 @@ test('inspectAgentExecutableResolution reports configured and PATH Codex binarie
   }
 });
 
-test('resolveAgentExecutable supports configured binary overrides for non-Codex adapters', () => {
+test('resolveAgentExecutable supports configured binary overrides for non-Codex adapters', async () => {
   const cases: Array<[string, string, string]> = [
     ['claude', 'claude', 'CLAUDE_BIN'],
     ['opencode', 'opencode', 'OPENCODE_BIN'],
@@ -493,14 +497,11 @@ test('resolveAgentExecutable supports configured binary overrides for non-Codex 
   ];
   const dir = mkdtempSync(join(tmpdir(), 'od-agent-bin-overrides-'));
   try {
-    return withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], () => {
+    await withAgentBinDir(dir, async () => {
       process.env.PATH = '';
-      process.env.OD_AGENT_HOME = dir;
 
       for (const [id, binName, envKey] of cases) {
-        const configured = join(dir, `${binName}-custom`);
-        writeFileSync(configured, '#!/bin/sh\nexit 0\n');
-        chmodSync(configured, 0o755);
+        const configured = await writeNodeAgent(join(dir, `${binName}-custom`), noopAgent);
 
         const resolved = resolveAgentExecutable(
           minimalAgentDef({ id, bin: binName }),
@@ -558,18 +559,12 @@ test('resolveAgentExecutable prefers a direct Copilot CLI over the VS Code boots
   }
 });
 
-test('resolveAgentExecutable prefers opencode-cli before desktop opencode fallback', () => {
+test('resolveAgentExecutable prefers opencode-cli before desktop opencode fallback', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'od-opencode-cli-'));
   try {
-    return withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], () => {
-      const cli = join(dir, 'opencode-cli');
-      const desktop = join(dir, 'opencode');
-      writeFileSync(cli, '#!/bin/sh\nexit 0\n');
-      writeFileSync(desktop, '#!/bin/sh\nexit 0\n');
-      chmodSync(cli, 0o755);
-      chmodSync(desktop, 0o755);
-      process.env.PATH = dir;
-      process.env.OD_AGENT_HOME = dir;
+    await withAgentBinDir(dir, async () => {
+      const cli = await writeNodeAgent(join(dir, 'opencode-cli'), noopAgent);
+      const desktop = await writeNodeAgent(join(dir, 'opencode'), noopAgent);
 
       assert.equal(resolveAgentExecutable(opencode), cli);
 
@@ -1046,24 +1041,18 @@ test('detectAgents applies configured env while probing the CLI', async () => {
 test('detectAgents records Antigravity permission capability from stderr help output', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'od-antigravity-capability-'));
   try {
-    await withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], async () => {
-      const bin = join(dir, 'agy');
-      writeFileSync(
-        bin,
-        '#!/bin/sh\n' +
-          'if [ "$1" = "--version" ]; then echo "agy 1.0.3"; exit 0; fi\n' +
-          'if [ "$1" = "--help" ]; then echo "--dangerously-skip-permissions" >&2; exit 0; fi\n' +
-          'exit 0\n',
-      );
-      chmodSync(bin, 0o755);
-      process.env.PATH = dir;
-      process.env.OD_AGENT_HOME = dir;
+    await withAgentBinDir(dir, async () => {
+      const bin = await writeNodeAgent(join(dir, 'agy'), `#!${process.execPath}
+if (process.argv[2] === '--version') console.log('agy 1.0.3');
+if (process.argv[2] === '--help') console.error('--dangerously-skip-permissions');
+`);
       agentCapabilities.delete('antigravity');
 
       const agents = await detectAgents();
       const detected = agents.find((agent) => agent.id === 'antigravity');
 
       assert.equal(detected?.available, true);
+      assert.equal(detected?.path, bin);
       assert.deepEqual(agentCapabilities.get('antigravity'), {
         skipPermissions: true,
       });
@@ -1154,27 +1143,22 @@ test('detectAgents marks Cursor Agent auth ok when cursor-agent status succeeds'
 test('detectAgents surfaces Cursor Agent model labels without putting labels in ids', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'od-cursor-model-labels-'));
   try {
-    await withEnvSnapshot(['PATH', 'OD_AGENT_HOME'], async () => {
-      const bin = join(dir, process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent');
-      if (process.platform === 'win32') {
-        writeFileSync(
-          bin,
-          '@echo off\r\nif "%~1"=="--version" echo 2026.05.16-test& exit /b 0\r\nif "%~1"=="models" (\r\n  echo Available models\r\n  echo auto - Auto\r\n  echo composer-2.5 - Composer 2.5 (current)\r\n  exit /b 0\r\n)\r\nif "%~1"=="status" echo Authenticated& exit /b 0\r\nexit /b 0\r\n',
-        );
-      } else {
-        writeFileSync(
-          bin,
-          '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2026.05.16-test"; exit 0; fi\nif [ "$1" = "models" ]; then printf "%s\\n" "Available models" "auto - Auto" "composer-2.5 - Composer 2.5 (current)"; exit 0; fi\nif [ "$1" = "status" ]; then echo "Authenticated"; exit 0; fi\nexit 0\n',
-        );
-        chmodSync(bin, 0o755);
-      }
-      process.env.PATH = dir;
-      process.env.OD_AGENT_HOME = dir;
+    await withAgentBinDir(dir, async () => {
+      const bin = await writeNodeAgent(join(dir, 'cursor-agent'), `#!${process.execPath}
+if (process.argv[2] === '--version') console.log('2026.05.16-test');
+if (process.argv[2] === 'models') {
+  console.log('Available models');
+  console.log('auto - Auto');
+  console.log('composer-2.5 - Composer 2.5 (current)');
+}
+if (process.argv[2] === 'status') console.log('Authenticated');
+`);
 
       const agents = await detectAgents();
       const detected = agents.find((agent) => agent.id === 'cursor-agent');
 
       assert.equal(detected?.available, true);
+      assert.equal(detected?.path, bin);
       assert.equal(detected?.modelsSource, 'live');
       assert.deepEqual(detected?.models, [
         { id: 'default', label: 'Default (CLI config)' },

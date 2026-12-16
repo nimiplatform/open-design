@@ -60,7 +60,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('useFinalizeProject', () => {
-  it('POSTs the FinalizeAnthropicRequest body verbatim and returns the success response', async () => {
+  it('posts only the token budget to Nimi and returns the success response', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(SUCCESS_BODY));
     const { result } = renderHook(() => useFinalizeProject('p1'));
 
@@ -76,9 +76,9 @@ describe('useFinalizeProject', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0]!;
-    expect(url).toBe('/api/projects/p1/finalize/anthropic');
+    expect(url).toBe('/api/projects/p1/finalize/nimi');
     const sent = JSON.parse((init as RequestInit).body as string);
-    expect(sent).toEqual(REQUEST);
+    expect(sent).toEqual({ maxTokens: REQUEST.maxTokens });
     expect((init as RequestInit).method).toBe('POST');
     expect((init as RequestInit).headers).toMatchObject({
       'Content-Type': 'application/json',
@@ -101,7 +101,7 @@ describe('useFinalizeProject', () => {
     expect(headers.get('x-od-workspace-can-write-synced-files')).toBe('true');
   });
 
-  it('routes provider-aware requests to the matching finalize endpoint', async () => {
+  it('ignores saved provider settings and keeps credentials out of the Nimi request', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({
       ...SUCCESS_BODY,
       model: 'gemini-2.0-flash',
@@ -109,13 +109,13 @@ describe('useFinalizeProject', () => {
     const { result } = renderHook(() => useFinalizeProject('p1'));
 
     await act(async () => {
-      await result.current.trigger(GOOGLE_REQUEST as any);
+      await result.current.trigger(GOOGLE_REQUEST);
     });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0]!;
-    expect(url).toBe('/api/projects/p1/finalize/google');
-    expect(JSON.parse((init as RequestInit).body as string)).toEqual(GOOGLE_REQUEST);
+    expect(url).toBe('/api/projects/p1/finalize/nimi');
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({ maxTokens: GOOGLE_REQUEST.maxTokens });
   });
 
   const ERROR_TABLE: Array<{ code: string; expected: string }> = [

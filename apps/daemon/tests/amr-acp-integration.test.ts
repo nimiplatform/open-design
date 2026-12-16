@@ -15,11 +15,12 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { writeNodeAgent } from './helpers/node-agent.js';
 
 import { attachAcpSession, detectAcpModels } from '../src/agent-protocol/index.js';
 import { acpTelemetryToolCallId } from '../src/agent-protocol/acp/updates.js';
@@ -140,6 +141,15 @@ async function waitForExit(child: ChildProcess): Promise<void> {
 }
 
 describe('AMR runtime def', () => {
+  let velaBin: string;
+  beforeAll(async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'od-amr-model-probe-'));
+    const fixture = new URL('./fixtures/fake-vela.mjs', import.meta.url).href;
+    velaBin = await writeNodeAgent(path.join(root, 'vela'), `#!${process.execPath}
+import(${JSON.stringify(fixture)});
+`);
+    return () => rmSync(root, { recursive: true, force: true });
+  });
   it('is registered with the expected ACP wiring', () => {
     const def = getAgentDef('amr');
     expect(def).toBeTruthy();
@@ -322,7 +332,7 @@ describe('AMR runtime def', () => {
         }),
         'utf8',
       );
-      const models = await amrAgentDef.fetchModels?.(FAKE_VELA, {
+      const models = await amrAgentDef.fetchModels?.(velaBin, {
         ...process.env,
         OPENCODE_TEST_HOME: tempDir,
         FAKE_VELA_MODEL_LIST_JSON: JSON.stringify({
@@ -372,7 +382,7 @@ describe('AMR runtime def', () => {
   });
 
   it('fetches AMR preset models from `vela model preset --format json`', async () => {
-    const models = await fetchVelaPresetModels(FAKE_VELA, process.env);
+    const models = await fetchVelaPresetModels(velaBin, process.env);
     expect(models).toEqual([
       { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash' },
       { id: 'deepseek-v3.2', label: 'deepseek-v3.2' },
@@ -382,7 +392,7 @@ describe('AMR runtime def', () => {
   });
 
   it('fetches AMR authoritative models from `vela model list --format json`', async () => {
-    const models = await amrAgentDef.fetchModels?.(FAKE_VELA, process.env);
+    const models = await amrAgentDef.fetchModels?.(velaBin, process.env);
     expect(models).toEqual([
       { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash' },
       { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
@@ -410,7 +420,7 @@ describe('AMR runtime def', () => {
     });
 
     // Step 1: live catalog path normalizes the raw id to the canonical form.
-    const models = await amrAgentDef.fetchModels?.(FAKE_VELA, {
+    const models = await amrAgentDef.fetchModels?.(velaBin, {
       ...process.env,
       FAKE_VELA_MODEL_LIST_JSON: rawListJson,
     });
@@ -451,7 +461,6 @@ describe('AMR runtime def', () => {
   it('retries transient `vela model list --format json` failures before succeeding', async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'od-amr-retry-'));
     const stateFile = path.join(tempDir, 'retry-state.json');
-    const wrapperPath = path.join(tempDir, 'vela-wrapper');
     const wrapperSource = `#!/usr/bin/env node
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -483,8 +492,7 @@ child.on('exit', (code) => {
   process.exit(code ?? 0);
 });
 `;
-    writeFileSync(wrapperPath, wrapperSource, 'utf8');
-    chmodSync(wrapperPath, 0o755);
+    const wrapperPath = await writeNodeAgent(path.join(tempDir, 'vela-wrapper'), wrapperSource);
     try {
       const models = await amrAgentDef.fetchModels?.(
         wrapperPath,
@@ -506,7 +514,6 @@ child.on('exit', (code) => {
   it('does not retry credential failures from `vela model list --format json`', async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'od-amr-invalid-key-'));
     const stateFile = path.join(tempDir, 'invalid-key-state.json');
-    const wrapperPath = path.join(tempDir, 'vela-wrapper');
     const wrapperSource = `#!/usr/bin/env node
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const stateFile = process.env.RETRY_STATE_FILE;
@@ -523,8 +530,7 @@ if (args[0] === 'model' && args[1] === 'list') {
 process.stderr.write('unexpected argv: ' + args.join(' ') + '\\n');
 process.exit(2);
 `;
-    writeFileSync(wrapperPath, wrapperSource, 'utf8');
-    chmodSync(wrapperPath, 0o755);
+    const wrapperPath = await writeNodeAgent(path.join(tempDir, 'vela-wrapper'), wrapperSource);
     try {
       await expect(amrAgentDef.fetchModels?.(
         wrapperPath,

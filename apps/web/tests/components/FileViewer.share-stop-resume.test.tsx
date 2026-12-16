@@ -7,6 +7,7 @@ import { buildWorkspacePermissions, buildWorkspaceSeatSummary, type WorkspaceCol
 import { FileViewer } from '../../src/components/FileViewer';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { resetConsumedActionRequestsForTests } from '../../src/runtime/action-request';
+import { previewResponse } from '../helpers/project-preview';
 
 const publication = { url: 'https://example.invalid/artifact/proj/stable', slug: 'stable', fileName: 'index.html' };
 const receipt = { filePath: 'index.html', slug: publication.slug, publishedAt: 1, version: 1, versionId: 'v1' };
@@ -49,6 +50,8 @@ function shareRoute(options: { status: 'active' | 'stopped'; readLink?: 'availab
   let mutated = false;
   let heldRead: { requested: boolean; release: () => void; released: Promise<void> } | null = null;
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const preview = previewResponse(input);
+    if (preview) return preview;
     const url = String(input);
     if (url.endsWith('/api/integrations/vela/status')) return new Response(JSON.stringify({ loggedIn: true, loginInFlight: false, profile: 'prod', user: { id: 'owner' }, configPath: '/x' }), { status: 200 });
     if (url.includes('/share-state')) return new Response(JSON.stringify({ projectId: 'proj', hasEverShared: true, bindingExists: true, publications: [{ sourceFilePath: 'index.html', slug: publication.slug, status }] }), { status: 200 });

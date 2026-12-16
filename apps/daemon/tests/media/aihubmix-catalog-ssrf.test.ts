@@ -3,19 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { startServer } from '../../src/server.js';
 
-// The AIHubMix catalogue route is an unauthenticated public GET. Its outbound
-// fetch target is hard-coded to the official AIHubMix origin and a caller-
-// supplied `baseUrl` query is deliberately ignored — otherwise a request like
-// `?baseUrl=http://169.254.169.254/` would make the daemon issue a server-side
-// request to a private/metadata host (SSRF). Regression guard for the BLOCKING
-// review on `/api/media/providers/aihubmix/models`.
+// A retired catalogue must not make any upstream request, including
+// requests based on a caller-supplied URL.
 describe('aihubmix catalogue route SSRF guard', () => {
   let server: http.Server | null = null;
   let shutdown: (() => Promise<void> | void) | undefined;
   const realFetch = globalThis.fetch;
 
   afterEach(async () => {
-    globalThis.fetch = realFetch;
+    vi.unstubAllGlobals();
     await Promise.resolve(shutdown?.());
     shutdown = undefined;
     if (server) {
@@ -35,7 +31,7 @@ describe('aihubmix catalogue route SSRF guard', () => {
     return started.url;
   }
 
-  it('ignores a caller-supplied internal baseUrl and only fetches the official origin', async () => {
+  it('returns not found for the retired route and makes no outbound request', async () => {
     const daemonUrl = await start();
 
     // Stub global fetch: pass our own daemon HTTP call through, but capture any
@@ -58,15 +54,8 @@ describe('aihubmix catalogue route SSRF guard', () => {
         'http://169.254.169.254/',
       )}`,
     );
-    expect(resp.status).toBe(200);
-    const body = (await resp.json()) as { ok: boolean };
-    expect(body.ok).toBe(true);
-
-    // Exactly one upstream call, and it targets aihubmix.com — never the
-    // attacker-supplied metadata host.
-    expect(upstreamUrls).toHaveLength(1);
-    expect(upstreamUrls[0]).toBe('https://aihubmix.com/api/v1/models?type=image_generation');
-    expect(upstreamUrls[0]).not.toContain('169.254.169.254');
+    expect(resp.status).toBe(404);
+    expect(upstreamUrls).toHaveLength(0);
   });
 
   it('rejects a cross-origin request and issues no upstream fetch', async () => {
@@ -85,14 +74,11 @@ describe('aihubmix catalogue route SSRF guard', () => {
       );
     });
 
-    // A browser request carrying a foreign Origin must be turned away by the
-    // in-handler isLocalSameOrigin guard, like every sibling media route.
     const resp = await realFetch(
       `${daemonUrl}/api/media/providers/aihubmix/models?type=image_generation`,
       { headers: { Origin: 'http://evil.example:1234' } },
     );
     expect(resp.status).toBe(403);
-    // Guard runs before any outbound fetch, so the daemon never reaches AIHubMix.
     expect(upstreamUrls).toHaveLength(0);
   });
 });

@@ -31,6 +31,8 @@ export type PiRpcSessionOptions = {
   imagePaths?: string[];
   uploadRoot?: string;
   parentSession?: string;
+  /** A Windows command shim can leave its child holding the RPC pipes. */
+  terminateTree?: (onChildSignal?: () => void) => void;
 };
 /** Handle returned by `attachPiRpcSession` for querying run state and requesting abort. */
 export type PiRpcSession = {
@@ -189,6 +191,7 @@ export function attachPiRpcSession({
   imagePaths,
   uploadRoot,
   parentSession,
+  terminateTree,
 }: PiRpcSessionOptions): PiRpcSession {
   const stdin = child.stdin;
   const stdout = child.stdout;
@@ -232,7 +235,9 @@ export function attachPiRpcSession({
     finished = true;
     fatal = true;
     send('error', { message, ...(code ? { code } : {}) });
-    if (!child.killed) child.kill('SIGTERM');
+    if (child.killed) return;
+    if (terminateTree) terminateTree();
+    else child.kill('SIGTERM');
   };
 
   // Emit initial status with model name immediately — before pi even
@@ -414,7 +419,13 @@ export function attachPiRpcSession({
       const shutdownMs = Number(process.env.PI_GRACEFUL_SHUTDOWN_MS) || 5000;
       setTimeout(() => {
         if (!child.killed && child.exitCode == null && child.signalCode == null) {
-          completionShutdownRequested = child.kill('SIGTERM');
+          if (terminateTree) {
+            // A natural failure during asynchronous tree enumeration is still
+            // a failure. Only the host's confirmed signal owns this exit.
+            terminateTree(() => { completionShutdownRequested = true; });
+          } else {
+            completionShutdownRequested = child.kill('SIGTERM');
+          }
         }
       }, shutdownMs);
     }
