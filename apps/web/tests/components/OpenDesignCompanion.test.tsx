@@ -6,8 +6,11 @@ import { OpenDesignCompanion } from '../../nimi/companion';
 const shell = Object.assign(new EventTarget(), {
   openCenter: vi.fn(),
   snapshot: {
-    identity: { status: 'signed-in' }, runtime: { status: 'connected' },
-    webView: { viewKey: 'first' }, pendingRevocation: false,
+    identity: { status: 'signed-in' as string },
+    runtime: { status: 'connected' as string } as { status: string; reason?: 'manual-disconnect' | 'signed-out'; scope?: { viewKey: string } },
+    webView: { viewKey: 'first' } as { viewKey: string } | null,
+    pendingRevocation: false,
+    issue: null as { area: 'identity' | 'runtime'; message: string; reasonCode: string } | null,
   },
 });
 vi.mock('@nimiplatform/app-shell', () => ({
@@ -21,8 +24,13 @@ beforeEach(() => {
   reading = undefined;
   shell.openCenter.mockReset();
   projects = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
-  shell.snapshot.webView.viewKey = 'first';
-  shell.snapshot.runtime.status = 'connected';
+  shell.snapshot = {
+    identity: { status: 'signed-in' },
+    runtime: { status: 'connected' },
+    webView: { viewKey: 'first' },
+    pendingRevocation: false,
+    issue: null,
+  };
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/projects') return Response.json({ projects });
     if (url.endsWith('/files')) return Response.json({ files: [{ name: 'brief.html', mime: 'text/html', size: 5, mtime: 1 }] });
@@ -84,7 +92,7 @@ it('keeps a brief on reconnect, separates project drafts and discards them on ac
   expect(brief.value).toBe('Private sketch');
   fireEvent.click(await screen.findByText('brief.html'));
   await waitFor(() => expect(reading).toBeDefined());
-  shell.snapshot.webView.viewKey = 'second';
+  shell.snapshot.webView = { viewKey: 'second' };
   act(() => { document.dispatchEvent(new Event('nimi:scope-change')); });
   expect(reading!.aborted).toBe(true);
   expect((await screen.findByLabelText('Design brief') as HTMLTextAreaElement).value).toBe('');
@@ -249,4 +257,112 @@ it('reuses the request ID for a lost response, but starts a new request after co
   fireEvent.click(submit);
   await waitFor(() => expect(submissions).toHaveLength(3));
   expect(submissions[2]!.clientRequestId).not.toBe(submissions[0]!.clientRequestId);
+});
+
+it('keeps revocation latched across same-tick state-change and unlocks on state-change-only explicit sign-out', async () => {
+  render(<OpenDesignCompanion />);
+  const brief = await screen.findByLabelText('Design brief') as HTMLTextAreaElement;
+  fireEvent.change(brief, { target: { value: 'Secret brief' } });
+
+  // Pause/revocation with signed-in identity still carrying webView must unmount & stay unmounted.
+  shell.snapshot = {
+    identity: { status: 'signed-in' },
+    runtime: { status: 'disconnected' },
+    webView: { viewKey: 'first' },
+    pendingRevocation: false,
+    issue: { area: 'runtime', message: 'Paused', reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' },
+  };
+  act(() => {
+    shell.dispatchEvent(new CustomEvent('nimi:revoked', { detail: { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' } }));
+    document.dispatchEvent(new CustomEvent('nimi:scope-change', {
+      detail: { scope: null, viewKey: null, retained: false, reason: 'revoked' },
+    }));
+    document.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }));
+  });
+  expect(screen.queryByLabelText('Design brief')).toBeNull();
+
+  // Follow-up state-change without issue while still signed-in & disconnected stays locked.
+  shell.snapshot = {
+    identity: { status: 'signed-in' },
+    runtime: { status: 'disconnected' },
+    webView: { viewKey: 'first' },
+    pendingRevocation: false,
+    issue: null,
+  };
+  act(() => {
+    document.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }));
+  });
+  expect(screen.queryByLabelText('Design brief')).toBeNull();
+
+  // Explicit state-change-only signed-out clears revocation latch; a fresh sign-in mounts clean with empty brief.
+  shell.snapshot = {
+    identity: { status: 'signed-out' },
+    runtime: { status: 'disconnected', reason: 'signed-out' },
+    webView: null,
+    pendingRevocation: false,
+    issue: null,
+  };
+  act(() => {
+    document.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }));
+  });
+  expect(screen.queryByLabelText('Design brief')).toBeNull();
+
+  shell.snapshot = {
+    identity: { status: 'signed-in' },
+    runtime: { status: 'connected', scope: { viewKey: 'connection-2' } },
+    webView: { viewKey: 'web-2-1' },
+    pendingRevocation: false,
+    issue: null,
+  };
+  act(() => {
+    document.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }));
+  });
+  expect((await screen.findByLabelText('Design brief') as HTMLTextAreaElement).value).toBe('');
+});
+
+it('keeps preview and download bound to the exact same version and offers explicit reload when PC updates the file', async () => {
+  let fileVersion = { name: 'brief.html', mime: 'text/html', size: 10, mtime: 100 };
+  let rawBody = '<html><body>v1</body></html>';
+  const blobs = new Map<string, string>();
+  let nextBlobId = 0;
+  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    const url = `blob:od-${++nextBlobId}`;
+    blobs.set(url, String((blob as Blob).size));
+    return url;
+  });
+  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const request = vi.mocked(fetch);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/files')) return Response.json({ files: [fileVersion] });
+    if (String(url).includes('/raw?')) return new Response(rawBody, { status: 200, headers: { 'content-type': 'text/html' } });
+    return original(url, init);
+  });
+
+  try {
+    render(<OpenDesignCompanion />);
+    fireEvent.click(await screen.findByText('brief.html'));
+    const iframe = await screen.findByTitle('brief.html') as HTMLIFrameElement;
+    const download = screen.getByRole('link', { name: 'Download' }) as HTMLAnchorElement;
+    expect(iframe.getAttribute('src')).toBe('blob:od-1');
+    expect(download.getAttribute('href')).toBe('blob:od-1');
+    expect(screen.queryByText('Newer version on PC')).toBeNull();
+
+    // PC saves v2; Refresh updates file list but keeps existing preview & download matched to v1 until user reloads.
+    fileVersion = { name: 'brief.html', mime: 'text/html', size: 22, mtime: 200 };
+    rawBody = '<html><body>v2 updated</body></html>';
+    fireEvent.click(screen.getByText('Refresh'));
+    await screen.findByText('Newer version on PC');
+    expect(iframe.getAttribute('src')).toBe('blob:od-1');
+    expect(download.getAttribute('href')).toBe('blob:od-1');
+
+    fireEvent.click(screen.getByText('Reload preview'));
+    await waitFor(() => expect(iframe.getAttribute('src')).toBe('blob:od-2'));
+    expect(download.getAttribute('href')).toBe('blob:od-2');
+    expect(screen.queryByText('Newer version on PC')).toBeNull();
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:od-1'));
+  } finally {
+    createObjectURL.mockRestore();
+    revokeObjectURL.mockRestore();
+  }
 });

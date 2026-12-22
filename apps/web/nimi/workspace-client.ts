@@ -129,7 +129,7 @@ export async function fetchProjectFileBlob(projectId: string, file: WorkspaceFil
   const params = new URLSearchParams({ path: parts.join('/') });
   const response = await fetch(
     `/api/projects/${encodeURIComponent(projectId)}/raw?${params.toString()}`,
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) {
     throw new Error(`Unable to read project file (${response.status})`);

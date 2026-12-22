@@ -421,12 +421,12 @@ function getPackageJsonField(packageJson: Record<string, unknown>, fieldPath: st
   return current;
 }
 
-// App Tools uses public release-candidate ranges. The committed pnpm lockfile
+// App Tools uses public semver ranges. The committed pnpm lockfile
 // pins their resolutions, and every consumer must use the same declaration.
 export function isRootNimiDependency(name: string, spec: string, rootManifest: Record<string, unknown>): boolean {
   const declared = getPackageJsonField(rootManifest, "dependencies." + name)
     ?? getPackageJsonField(rootManifest, "devDependencies." + name);
-  return spec === declared && (exactVersionPattern.test(spec) || /^\^\d+\.\d+\.\d+-rc\.\d+$/.test(spec));
+  return spec === declared && (exactVersionPattern.test(spec) || /^\^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(spec));
 }
 
 function checkDependencySpecRecord(

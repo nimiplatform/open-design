@@ -50,15 +50,16 @@ describe("root package-manager lockfile boundary", () => {
 
 describe("Nimi dependency declarations", () => {
   const name = "@nimiplatform/sdk";
-  const manifest = { dependencies: { [name]: "^0.25.0-rc.1" } };
+  const manifest = { dependencies: { [name]: "^0.27.0" } };
 
   test("consumers use the root release range", () => {
-    expect(isRootNimiDependency(name, "^0.25.0-rc.1", manifest)).toBe(true);
-    expect(isRootNimiDependency(name, "^0.24.0-rc.1", manifest)).toBe(false);
-    expect(isRootNimiDependency(name, "0.25.0-rc.1", manifest)).toBe(false);
+    expect(isRootNimiDependency(name, "^0.27.0", manifest)).toBe(true);
+    expect(isRootNimiDependency(name, "^0.26.0", manifest)).toBe(false);
+    expect(isRootNimiDependency(name, "0.27.0", manifest)).toBe(false);
+    expect(isRootNimiDependency(name, "^0.25.0-rc.1", { dependencies: { [name]: "^0.25.0-rc.1" } })).toBe(true);
   });
 
-  test.each(["latest", "workspace:*", "file:../sdk", "^0.25.0"])("rejects a non-release spec %s even at the root", (spec) => {
+  test.each(["latest", "workspace:*", "file:../sdk", "~0.27.0", ">=0.27.0"])("rejects a non-release spec %s even at the root", (spec) => {
     expect(isRootNimiDependency(name, spec, { dependencies: { [name]: spec } })).toBe(false);
   });
 });

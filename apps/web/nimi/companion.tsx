@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { getNimiShell, waitForNimiShell } from '@nimiplatform/app-shell';
+import {
+  getNimiShell,
+  waitForNimiShell,
+  type NimiAppSessionSnapshot,
+  type NimiShellElement,
+} from '@nimiplatform/app-shell';
+import {
+  createInitialNimiViewLifecycleState,
+  reduceNimiRevoked,
+  reduceNimiScopeChange,
+  reduceNimiSnapshot,
+  type NimiScopeChangeEventDetail,
+} from './shell-lifecycle';
 import {
   createPersonalProject,
   fetchProjectFileBlob,
@@ -15,40 +27,58 @@ import {
   type WorkspaceProject,
 } from './workspace-client';
 
-function currentView() {
-  const snapshot = getNimiShell()?.snapshot;
-  return snapshot?.identity.status === 'signed-in' && !snapshot.pendingRevocation
-    ? snapshot.webView?.viewKey ?? null
-    : null;
-}
-
 export function OpenDesignCompanion() {
-  const [view, setView] = useState(currentView);
-  const [connected, setConnected] = useState(() => getNimiShell()?.snapshot.runtime.status === 'connected');
+  const [lifecycle, setLifecycle] = useState(() =>
+    createInitialNimiViewLifecycleState(getNimiShell()?.snapshot),
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const sync = () => {
-      setView(currentView());
-      setConnected(getNimiShell()?.snapshot.runtime.status === 'connected');
+    const attachedShells = new WeakSet<EventTarget>();
+
+    const onSnapshotEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ readonly snapshot?: NimiAppSessionSnapshot }>).detail;
+      const snapshot = detail?.snapshot ?? getNimiShell()?.snapshot;
+      setLifecycle((prev) => reduceNimiSnapshot(prev, snapshot));
     };
-    const revoke = () => setView(null);
-    for (const event of ['nimi:ready', 'nimi:state-change', 'nimi:scope-change']) {
-      document.addEventListener(event, sync, { signal });
-    }
-    window.addEventListener('nimi:revoked', revoke, { signal });
+
+    const onScopeChange = (event: Event) => {
+      const detail = (event as CustomEvent<NimiScopeChangeEventDetail | undefined>).detail;
+      const snapshot = getNimiShell()?.snapshot;
+      setLifecycle((prev) => reduceNimiScopeChange(prev, snapshot, detail));
+    };
+
+    const onRevoked = () => {
+      setLifecycle((prev) => reduceNimiRevoked(prev, getNimiShell()?.snapshot));
+    };
+
+    const attachShell = (shell: NimiShellElement | null) => {
+      if (!shell || attachedShells.has(shell)) return;
+      attachedShells.add(shell);
+      shell.addEventListener('nimi:revoked', onRevoked, { signal });
+    };
+
+    document.addEventListener('nimi:ready', onSnapshotEvent, { signal });
+    document.addEventListener('nimi:state-change', onSnapshotEvent, { signal });
+    document.addEventListener('nimi:scope-change', onScopeChange, { signal });
+    document.addEventListener('nimi:revoked', onRevoked, { signal });
+    window.addEventListener('nimi:revoked', onRevoked, { signal });
+    attachShell(getNimiShell());
+
     void waitForNimiShell({ signal }).then((shell) => {
       if (signal.aborted) return;
-      shell.addEventListener('nimi:revoked', revoke, { signal });
-      sync();
+      attachShell(shell);
+      setLifecycle((prev) => reduceNimiSnapshot(prev, shell.snapshot));
     }, () => {});
     return () => controller.abort();
   }, []);
 
-  // A reconnect keeps the unsent brief. An account change releases the entire
-  // workspace, including pending requests and private file previews.
-  return view ? <ProjectWorkspace key={view} connected={connected} /> : null;
+  // A reconnect keeps the unsent brief. An account change or revocation releases
+  // the entire workspace, including pending requests and private file previews.
+  return lifecycle.viewKey && !lifecycle.revocationLocked
+    ? <ProjectWorkspace key={lifecycle.viewKey} connected={lifecycle.connected} />
+    : null;
 }
 
 const modelConfigurationError = /AI_CONFIG|MODEL_UNCONFIGURED/i;
@@ -77,10 +107,18 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), [project]);
   useEffect(() => {
-    const shell = getNimiShell();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const attached = new WeakSet<EventTarget>();
     const clearModelIssue = () => setError(current => modelConfigurationError.test(current) ? '' : current);
-    shell?.addEventListener('nimi:slot-change', clearModelIssue);
-    return () => shell?.removeEventListener('nimi:slot-change', clearModelIssue);
+    const attach = (shell: NimiShellElement | null) => {
+      if (!shell || attached.has(shell)) return;
+      attached.add(shell);
+      shell.addEventListener('nimi:slot-change', clearModelIssue, { signal });
+    };
+    attach(getNimiShell());
+    void waitForNimiShell({ signal }).then(attach, () => {});
+    return () => controller.abort();
   }, []);
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview.url);
@@ -314,23 +352,42 @@ function ProjectWorkspace({ connected }: { connected: boolean }) {
                 {f.name}
               </button>
             ))}
-            {preview && (
-              <>
-                <p>
-                  {preview.file.name} ·{' '}
-                  <a href={preview.url} download={preview.file.name}>{label('Download', '下载')}</a>
-                </p>
-                {preview.file.mime === 'text/html' || preview.file.name.endsWith('.html')
-                  ? <iframe sandbox="" src={preview.url} title={preview.file.name} />
-                  : preview.file.mime.startsWith('image/')
-                    ? <img src={preview.url} alt={preview.file.name} />
-                    : preview.file.mime.startsWith('audio/')
-                      ? <audio controls src={preview.url} />
-                      : preview.file.mime.startsWith('video/')
-                        ? <video controls src={preview.url} />
-                        : null}
-              </>
-            )}
+            {preview && (() => {
+              const latestFile = files.find((f) => f.name === preview.file.name) ?? null;
+              const hasNewerVersion = Boolean(latestFile && latestFile.version !== preview.file.version);
+              return (
+                <>
+                  <p data-preview-version={preview.file.version}>
+                    {preview.file.name} ·{' '}
+                    <a href={preview.url} download={preview.file.name}>{label('Download', '下载')}</a>
+                    {hasNewerVersion && latestFile && (
+                      <>
+                        {' · '}
+                        <span role="status">
+                          {label('Newer version on PC', '主电脑有更新版本')}
+                        </span>{' '}
+                        <button
+                          type="button"
+                          disabled={busy || !connected}
+                          onClick={() => void act((signal) => open(latestFile, signal))}
+                        >
+                          {label('Reload preview', '重新加载预览')}
+                        </button>
+                      </>
+                    )}
+                  </p>
+                  {preview.file.mime === 'text/html' || preview.file.name.endsWith('.html')
+                    ? <iframe sandbox="" src={preview.url} title={preview.file.name} />
+                    : preview.file.mime.startsWith('image/')
+                      ? <img src={preview.url} alt={preview.file.name} />
+                      : preview.file.mime.startsWith('audio/')
+                        ? <audio controls src={preview.url} />
+                        : preview.file.mime.startsWith('video/')
+                          ? <video controls src={preview.url} />
+                          : null}
+                </>
+              );
+            })()}
           </div>
         </section>
       )}

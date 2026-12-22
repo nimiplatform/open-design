@@ -12,7 +12,9 @@ export async function stageOpenDesignWorkspace(staging: string, root: string) {
   await mkdir(path.dirname(daemon), { recursive: true });
   const manager = process.env.npm_execpath;
   if (!manager) throw new Error('Run the native production build using the project pnpm.');
-  const deploy = spawnSync(process.execPath, [manager, '--filter', '@open-design/daemon', '--config.node-linker=hoisted', 'deploy', '--legacy', '--prod', daemon], {
+  const deployArgs = ['--filter', '@open-design/daemon', '--config.node-linker=hoisted', 'deploy', '--legacy', '--prod', daemon];
+  const isJsEntry = /\.[cm]?js$/iu.test(manager);
+  const deploy = spawnSync(isJsEntry ? process.execPath : manager, isJsEntry ? [manager, ...deployArgs] : deployArgs, {
     cwd: root, stdio: 'inherit', windowsHide: true, env: { ...process.env, OPEN_DESIGN_POSTINSTALL_PHASE: 'dependencies' },
   });
   if (deploy.error) throw deploy.error;
@@ -24,7 +26,7 @@ export async function stageOpenDesignWorkspace(staging: string, root: string) {
   const executable = windows ? 'node.exe' : 'node';
   await mkdir(path.join(workspace, 'bin'), { recursive: true });
   await copyFile(path.join(nodeRoot, 'bin', executable), path.join(workspace, 'bin', executable));
-  await copyFile(path.join(root, 'licenses', 'node-24.22.3.txt'), path.join(workspace, 'bin', 'NODE-LICENSE'));
+  await copyFile(path.join(root, 'licenses', 'node-24.24.0.txt'), path.join(workspace, 'bin', 'NODE-LICENSE'));
   await copyFile(path.join(root, 'LICENSE'), path.join(workspace, 'LICENSE'));
   await copyBundledResourceTrees({ workspaceRoot: root, resourceRoot: path.join(workspace, 'content') });
   // Junctions in an extracted Windows package can still refer to the author's

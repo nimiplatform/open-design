@@ -2,7 +2,7 @@ design-systems/**/design-tokens.json text eol=lf
 design-systems/**/tailwind-v4.css    text eol=lf
 design-systems/**/tokens.css         text eol=lf
 LICENSE -text
-licenses/node-24.22.3.txt -text whitespace=cr-at-eol,-space-before-tab
+licenses/node-24.24.0.txt -text whitespace=cr-at-eol,-space-before-tab
 NIMI_APP.md text eol=lf
 NIMI_APP.*.md text eol=lf
 NIMI_RELEASE_NOTES.md text eol=lf
