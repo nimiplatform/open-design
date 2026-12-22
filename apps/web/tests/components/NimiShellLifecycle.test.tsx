@@ -4,7 +4,6 @@ import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NimiAppScope, NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 import {
-  NIMI_REVOCATION_REASON_CODES,
   createInitialNimiViewLifecycleState,
   reduceNimiRevoked,
   reduceNimiScopeChange,
@@ -41,6 +40,8 @@ function makeScope(viewKey: string): NimiAppScope {
 function makeSnapshot(overrides: Partial<NimiAppSessionSnapshot> = {}): NimiAppSessionSnapshot {
   const scope = makeScope('connection-1');
   return {
+    webView: null,
+    pendingRevocation: false,
     identity: {
       status: 'signed-in',
       user: { displayName: 'Designer', accountId: 'acct-1' },
@@ -50,14 +51,14 @@ function makeSnapshot(overrides: Partial<NimiAppSessionSnapshot> = {}): NimiAppS
     runtime: { status: 'connected', scope, displayName: 'Studio PC' },
     busy: 'none',
     issue: null,
-    pendingRevocation: false,
-    webView: { viewKey: 'web-1-1', scope },
+    revoked: false,
+    view: { viewKey: 'web-1-1', scope },
     ...overrides,
   };
 }
 
 beforeEach(() => {
-  mockShell.snapshot = makeSnapshot({ webView: null });
+  mockShell.snapshot = makeSnapshot({ view: null });
   waitForDesktopWorkspaceReady.mockReset();
   waitForDesktopWorkspaceReady.mockResolvedValue(true);
 });
@@ -66,24 +67,24 @@ afterEach(() => {
   cleanup();
 });
 
-describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => {
-  it('resolves unified stable viewKey without mixing webView, connection, or identity keys', () => {
+describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.28.0)', () => {
+  it('resolves unified stable viewKey without mixing view, connection, or identity keys', () => {
     const webSnap = makeSnapshot();
     expect(resolveStableViewKey(webSnap, { viewKey: 'web-1-1', scope: makeScope('connection-2') })).toBe('web-1-1');
     expect(resolveStableViewKey(webSnap)).toBe('web-1-1');
 
-    const desktopSnap = makeSnapshot({ webView: null });
+    const desktopSnap = makeSnapshot({ view: null });
     expect(resolveStableViewKey(desktopSnap, { viewKey: 'connection-1', scope: makeScope('connection-1') })).toBe('connection-1');
     expect(resolveStableViewKey(desktopSnap)).toBe('connection-1');
 
     const disconnectedDesktop = makeSnapshot({
-      webView: null,
+      view: null,
       runtime: { status: 'disconnected' },
     });
     expect(resolveStableViewKey(disconnectedDesktop)).toBeNull();
   });
 
-  it.each([...NIMI_REVOCATION_REASON_CODES])(
+  it.each(['SHELL_ACCESS_REVOKED'])(
     'latches revocation first on %s and ignores same-tick/subsequent disconnected signed-in state',
     (reasonCode) => {
       const initial = createInitialNimiViewLifecycleState(makeSnapshot());
@@ -93,6 +94,7 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
       const revoked = reduceNimiSnapshot(
         initial,
         makeSnapshot({
+          revoked: true,
           runtime: { status: 'disconnected' },
           issue: { area: 'runtime', message: 'Revoked', reasonCode },
         }),
@@ -121,15 +123,17 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
     },
   );
 
-  it('checks pendingRevocation before explicit signed-out reason', () => {
+  it('checks revoked before explicit signed-out reason', () => {
     const initial = createInitialNimiViewLifecycleState(makeSnapshot());
     const pending = reduceNimiSnapshot(
       initial,
       makeSnapshot({
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
-        pendingRevocation: true,
-        webView: null,
+        revoked: true,
+        view: null,
       }),
     );
     expect(pending).toMatchObject({
@@ -148,7 +152,7 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
       initial,
       makeSnapshot({
         runtime: { status: 'disconnected', reason: 'manual-disconnect' },
-        webView: null,
+        view: null,
       }),
       { scope: null, viewKey: null, retained: false, reason: 'manual-disconnect' },
     );
@@ -163,9 +167,12 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
     const unexpected = reduceNimiSnapshot(
       manual,
       makeSnapshot({
+        webView: null,
+        pendingRevocation: false,
+        revoked: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected' },
-        webView: null,
+        view: null,
       }),
     );
     expect(unexpected).toMatchObject({
@@ -179,11 +186,13 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
     const explicitAfterRevoke = reduceNimiSnapshot(
       unexpected,
       makeSnapshot({
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
-        pendingRevocation: false,
+        revoked: false,
         issue: null,
-        webView: null,
+        view: null,
       }),
     );
     expect(explicitAfterRevoke).toMatchObject({
@@ -198,9 +207,12 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
     const explicitAfterManual = reduceNimiSnapshot(
       manual,
       makeSnapshot({
+        webView: null,
+        pendingRevocation: false,
+        revoked: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
-        webView: null,
+        view: null,
       }),
     );
     expect(explicitAfterManual).toMatchObject({
@@ -216,9 +228,12 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
     const cleared = reduceNimiSnapshot(
       viaRevokeEvent,
       makeSnapshot({
+        webView: null,
+        pendingRevocation: false,
+        revoked: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
-        webView: null,
+        view: null,
       }),
     );
     expect(cleared.revocationLocked).toBe(false);
@@ -226,7 +241,7 @@ describe('Nimi shell lifecycle reducer (@nimiplatform/app-shell@0.27.0)', () => 
 });
 
 describe('DesktopSession unified lifecycle', () => {
-  it('stays mounted across same-tick scope-change and state-change with webView === null and tears down on revocation', async () => {
+  it('stays mounted across same-tick scope-change and state-change with view === null and tears down on revocation', async () => {
     const mounts = vi.fn();
     function Probe() {
       useEffect(() => {
@@ -237,7 +252,7 @@ describe('DesktopSession unified lifecycle', () => {
 
     const scope1 = makeScope('connection-1');
     mockShell.snapshot = makeSnapshot({
-      webView: null,
+      view: { viewKey: scope1.viewKey, scope: scope1 },
       runtime: { status: 'connected', scope: scope1 },
     });
 
@@ -250,7 +265,7 @@ describe('DesktopSession unified lifecycle', () => {
     await screen.findByText('Desktop Workspace Ready');
     expect(mounts).toHaveBeenCalledTimes(1);
 
-    // Same-tick scope-change + state-change on Desktop (webView === null) must resolve identical viewKey.
+    // Same-tick scope-change + state-change on Desktop (scope-backed view) must resolve identical viewKey.
     act(() => {
       document.dispatchEvent(new CustomEvent('nimi:scope-change', {
         detail: { scope: scope1, viewKey: 'connection-1', retained: false, reason: 'connected' },
@@ -263,7 +278,8 @@ describe('DesktopSession unified lifecycle', () => {
 
     // Revocation tears down immediately and stays torn down across follow-up disconnected state-change.
     mockShell.snapshot = makeSnapshot({
-      webView: null,
+      revoked: true,
+      view: null,
       runtime: { status: 'disconnected' },
       issue: { area: 'runtime', message: 'Paused', reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' },
     });
@@ -276,11 +292,13 @@ describe('DesktopSession unified lifecycle', () => {
 
     // State-change-only explicit signed-out clears latch; fresh sign-in & connect remounts cleanly.
     mockShell.snapshot = makeSnapshot({
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected', reason: 'signed-out' },
-      webView: null,
+      view: null,
       issue: null,
-      pendingRevocation: false,
+      revoked: false,
     });
     act(() => {
       document.dispatchEvent(new CustomEvent('nimi:state-change', {
@@ -291,10 +309,10 @@ describe('DesktopSession unified lifecycle', () => {
 
     const scope2 = makeScope('connection-2');
     mockShell.snapshot = makeSnapshot({
-      webView: null,
+      view: { viewKey: scope2.viewKey, scope: scope2 },
       runtime: { status: 'connected', scope: scope2 },
       issue: null,
-      pendingRevocation: false,
+      revoked: false,
     });
     act(() => {
       document.dispatchEvent(new CustomEvent('nimi:scope-change', {

@@ -6,10 +6,12 @@ import { OpenDesignCompanion } from '../../nimi/companion';
 const shell = Object.assign(new EventTarget(), {
   openCenter: vi.fn(),
   snapshot: {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-in' as string },
     runtime: { status: 'connected' as string } as { status: string; reason?: 'manual-disconnect' | 'signed-out'; scope?: { viewKey: string } },
-    webView: { viewKey: 'first' } as { viewKey: string } | null,
-    pendingRevocation: false,
+    view: { viewKey: 'first' } as { viewKey: string } | null,
+    revoked: false,
     issue: null as { area: 'identity' | 'runtime'; message: string; reasonCode: string } | null,
   },
 });
@@ -25,10 +27,12 @@ beforeEach(() => {
   shell.openCenter.mockReset();
   projects = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
   shell.snapshot = {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-in' },
     runtime: { status: 'connected' },
-    webView: { viewKey: 'first' },
-    pendingRevocation: false,
+    view: { viewKey: 'first' },
+    revoked: false,
     issue: null,
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
@@ -92,7 +96,7 @@ it('keeps a brief on reconnect, separates project drafts and discards them on ac
   expect(brief.value).toBe('Private sketch');
   fireEvent.click(await screen.findByText('brief.html'));
   await waitFor(() => expect(reading).toBeDefined());
-  shell.snapshot.webView = { viewKey: 'second' };
+  shell.snapshot.view = { viewKey: 'second' };
   act(() => { document.dispatchEvent(new Event('nimi:scope-change')); });
   expect(reading!.aborted).toBe(true);
   expect((await screen.findByLabelText('Design brief') as HTMLTextAreaElement).value).toBe('');
@@ -264,12 +268,14 @@ it('keeps revocation latched across same-tick state-change and unlocks on state-
   const brief = await screen.findByLabelText('Design brief') as HTMLTextAreaElement;
   fireEvent.change(brief, { target: { value: 'Secret brief' } });
 
-  // Pause/revocation with signed-in identity still carrying webView must unmount & stay unmounted.
+  // Pause/revocation with signed-in identity still carrying view must unmount & stay unmounted.
   shell.snapshot = {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-in' },
     runtime: { status: 'disconnected' },
-    webView: { viewKey: 'first' },
-    pendingRevocation: false,
+    view: { viewKey: 'first' },
+    revoked: true,
     issue: { area: 'runtime', message: 'Paused', reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' },
   };
   act(() => {
@@ -283,10 +289,12 @@ it('keeps revocation latched across same-tick state-change and unlocks on state-
 
   // Follow-up state-change without issue while still signed-in & disconnected stays locked.
   shell.snapshot = {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-in' },
     runtime: { status: 'disconnected' },
-    webView: { viewKey: 'first' },
-    pendingRevocation: false,
+    view: { viewKey: 'first' },
+    revoked: false,
     issue: null,
   };
   act(() => {
@@ -296,10 +304,12 @@ it('keeps revocation latched across same-tick state-change and unlocks on state-
 
   // Explicit state-change-only signed-out clears revocation latch; a fresh sign-in mounts clean with empty brief.
   shell.snapshot = {
-    identity: { status: 'signed-out' },
-    runtime: { status: 'disconnected', reason: 'signed-out' },
     webView: null,
     pendingRevocation: false,
+    identity: { status: 'signed-out' },
+    runtime: { status: 'disconnected', reason: 'signed-out' },
+    view: null,
+    revoked: false,
     issue: null,
   };
   act(() => {
@@ -308,10 +318,12 @@ it('keeps revocation latched across same-tick state-change and unlocks on state-
   expect(screen.queryByLabelText('Design brief')).toBeNull();
 
   shell.snapshot = {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-in' },
     runtime: { status: 'connected', scope: { viewKey: 'connection-2' } },
-    webView: { viewKey: 'web-2-1' },
-    pendingRevocation: false,
+    view: { viewKey: 'web-2-1' },
+    revoked: false,
     issue: null,
   };
   act(() => {

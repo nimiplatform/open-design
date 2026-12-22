@@ -1,6 +1,6 @@
 {
   "name": "open-design",
-  "version": "0.27.6",
+  "version": "0.27.7",
   "private": true,
   "packageManager": "pnpm@10.34.9",
   "type": "module",
@@ -59,7 +59,7 @@
     "@tailwindcss/vite": "4.3.5",
     "tailwindcss": "4.3.5",
     "esbuild": "0.28.2",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@electron/packager": "20.3.0",
     "pngjs": "7.0.0"
@@ -71,8 +71,8 @@
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "@nimiplatform/app-shell": "^0.27.0",
-    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/app-shell": "^0.28.0",
+    "@nimiplatform/sdk": "^0.27.1",
     "@nimiplatform/kit": "^0.27.0",
     "@open-design/desktop": "workspace:*"
   },

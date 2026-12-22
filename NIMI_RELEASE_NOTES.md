@@ -1,3 +1,7 @@
+# OpenDesign 0.27.7 for Nimi
+
+- The design workspace checks the current account when the Web page opens or reconnects.
+
 # OpenDesign 0.27.6 for Nimi
 
 Describe a prototype, slide deck or invitation, review the proposed changes and preview the resulting files beside the conversation. Export a standalone HTML copy to share.

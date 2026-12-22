@@ -4,22 +4,6 @@ import type {
   NimiScopeChangeReason,
 } from '@nimiplatform/app-shell';
 
-/**
- * Complete set of `@nimiplatform/app-shell@0.27.0` revocation / pause reason codes.
- */
-export const NIMI_REVOCATION_REASON_CODES: ReadonlySet<string> = new Set([
-  'RUNTIME_CLIENT_SOURCE_PAUSED',
-  'RUNTIME_CLIENT_NOT_ADMITTED',
-  'SOURCE_NOT_ALLOWED',
-  'RUNTIME_CLIENT_CONTEXT_INVALID',
-  'PRIMARY_RUNTIME_BINDING_CHANGED',
-  'RUNTIME_CLIENT_SOURCE_CHANGED',
-]);
-
-export function isNimiRevocationReasonCode(reasonCode: string | null | undefined): boolean {
-  return typeof reasonCode === 'string' && NIMI_REVOCATION_REASON_CODES.has(reasonCode);
-}
-
 export interface NimiScopeChangeEventDetail {
   readonly scope: NimiAppScope | null;
   readonly viewKey: string | null;
@@ -28,8 +12,8 @@ export interface NimiScopeChangeEventDetail {
 }
 
 /**
- * Unified view-key resolver across Web (`webView.viewKey`) and Desktop (`webView === null`).
- * Never compares `scope.viewKey` (`connection-*`) against `webView.viewKey` (`web-*-*`)
+ * Unified view-key resolver across Web (`view.viewKey`) and Desktop.
+ * Never compares `scope.viewKey` (`connection-*`) against `view.viewKey` (`web-*-*`)
  * or `identity.viewKey` (`identity-*`), and stays consistent across `nimi:scope-change`
  * and same-tick `nimi:state-change`.
  */
@@ -44,8 +28,8 @@ export function resolveStableViewKey(
     detail?.scope
     ?? (snapshot?.runtime.status === 'connected'
       ? snapshot.runtime.scope
-      : snapshot?.webView?.scope ?? null);
-  return detail?.viewKey ?? snapshot?.webView?.viewKey ?? scope?.viewKey ?? null;
+      : snapshot?.view?.scope ?? null);
+  return detail?.viewKey ?? snapshot?.view?.viewKey ?? scope?.viewKey ?? null;
 }
 
 export interface NimiViewLifecycleState {
@@ -65,7 +49,7 @@ const EMPTY_STATE: NimiViewLifecycleState = Object.freeze({
 });
 
 function hasRevocationSignal(snapshot: NimiAppSessionSnapshot | null | undefined): boolean {
-  return Boolean(snapshot?.pendingRevocation) || isNimiRevocationReasonCode(snapshot?.issue?.reasonCode);
+  return snapshot?.revoked === true;
 }
 
 function getRuntimeReason(
@@ -112,7 +96,7 @@ export function reduceNimiSnapshot(
   const runtimeStatus = snapshot.runtime.status;
   const runtimeReason = getRuntimeReason(snapshot);
 
-  // 1. Check pendingRevocation and all 6 app-shell revocation reason codes FIRST.
+  // A revoked session takes precedence over connection and sign-out events.
   if (hasRevocationSignal(snapshot)) {
     return {
       viewKey: null,
@@ -203,7 +187,7 @@ export function reduceNimiScopeChange(
   const identityStatus = snapshot?.identity.status ?? prev.lastIdentityStatus;
   const runtimeReason = getRuntimeReason(snapshot);
 
-  // 1. Check revocation first (event reason, pendingRevocation, and all 6 reason codes).
+  // A revoked session takes precedence over connection and sign-out events.
   if (detail.reason === 'revoked' || hasRevocationSignal(snapshot)) {
     return {
       viewKey: null,
