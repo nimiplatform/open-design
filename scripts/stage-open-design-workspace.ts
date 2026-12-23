@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { copyBundledResourceTrees } from '../tools/pack/src/resources/index.ts';
@@ -12,13 +12,26 @@ export async function stageOpenDesignWorkspace(staging: string, root: string) {
   await mkdir(path.dirname(daemon), { recursive: true });
   const manager = process.env.npm_execpath;
   if (!manager) throw new Error('Run the native production build using the project pnpm.');
-  const deployArgs = ['--filter', '@open-design/daemon', '--config.node-linker=hoisted', 'deploy', '--legacy', '--prod', daemon];
+  // pnpm 10's legacy hoisted deploy ignores the workspace lock. Use the shared
+  // lock for this deployment only, and refuse pnpm's fallback if it is absent.
+  await access(path.join(root, 'pnpm-lock.yaml'));
+  const deployArgs = [
+    '--filter', '@open-design/daemon', '--config.node-linker=hoisted',
+    '--config.inject-workspace-packages=true', 'deploy', '--prod', daemon,
+  ];
   const isJsEntry = /\.[cm]?js$/iu.test(manager);
   const deploy = spawnSync(isJsEntry ? process.execPath : manager, isJsEntry ? [manager, ...deployArgs] : deployArgs, {
     cwd: root, stdio: 'inherit', windowsHide: true, env: { ...process.env, OPEN_DESIGN_POSTINSTALL_PHASE: 'dependencies' },
   });
   if (deploy.error) throw deploy.error;
   if (deploy.status !== 0) throw new Error('Could not deploy the OpenDesign daemon.');
+  // Only shared-lock deployment writes this lock. Its install manifest and
+  // pnpm metadata contain absolute build paths and are not runtime inputs.
+  await unlink(path.join(daemon, 'pnpm-lock.yaml'));
+  await copyFile(path.join(root, 'apps', 'daemon', 'package.json'), path.join(daemon, 'package.json'));
+  await unlink(path.join(daemon, 'node_modules', '.pnpm', 'lock.yaml'));
+  await unlink(path.join(daemon, 'node_modules', '.modules.yaml'));
+  await unlink(path.join(daemon, 'node_modules', '.pnpm-workspace-state-v1.json'));
   await readFile(path.join(daemon, 'dist', 'nimi-worker.js'));
   const require = createRequire(path.join(root, 'package.json'));
   const windows = process.platform === 'win32';
