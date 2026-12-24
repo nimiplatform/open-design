@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [nexu-io/open-design](https://github.com/nexu-io/open-design)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/open-design/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 <h1 align="center">OpenDesign: The 1st Collaborative AI Design Agent Workspace</h1>
 
 > ✨ **[Celebrating 100K GitHub stars with OpenDesign Go](https://open-design.ai/pricing/)** — Go credits are doubled: **$8 for your first month, with up to $120 in monthly credits for eligible Design Plan models**. Use them across 10+ models, including GPT-6 Luna, DeepSeek V4.1 Flash, GLM-5.3 Flash-X, and MiMo V2.6 Flash. All personal plans include API access for Codex, Claude Code, DSH, OpenCode, and more.
@@ -610,6 +616,8 @@ Phased delivery → [`docs/roadmap.md`](docs/roadmap.md).
 ## Community
 
 Real people behind every channel.
+
+For the Nimi edition, [report issues to Nimi](https://github.com/nimiplatform/open-design/issues). The following channels are for the original project.
 
 - 💬 **Discord** — daily chat, plugin sharing, questions → [**discord.gg/mHAjSMV6gz**](https://discord.gg/mHAjSMV6gz)
 - 🐦 **X / Twitter** — release notes, milestones, behind the scenes → [**@OpenDesignHQ**](https://x.com/OpenDesignHQ)

@@ -1,3 +1,9 @@
+> **Nimi 独立适配版** · 原项目 [nexu-io/open-design](https://github.com/nexu-io/open-design)
+>
+> 本分支由 Nimi 维护，并非原项目官方发行，也不代表原项目方背书。[向 Nimi 反馈本版问题](https://github.com/nimiplatform/open-design/issues)。
+>
+> 欢迎原项目方接续维护。即使许可允许继续使用，我们也会按原项目方的意愿撤下适配版。[开源适配原则](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.zh-CN.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 <h1 align="center">OpenDesign：首个协作式 AI 设计 Agent 工作台</h1>
 
 > ✨ **[庆祝 GitHub 100K Star，OpenDesign Go 额度翻倍](https://open-design.ai/pricing/)**。**首月仅需 8 美元，指定 Design Plan 模型每月最高可享 120 美元使用额度**，可用于 GPT-6 Luna、DeepSeek V4.1 Flash、GLM-5.3 Flash-X、MiMo V2.6 Flash 等 10 多款模型。 所有个人套餐均提供 API 接入，可用于 Codex、Claude Code、DSH、OpenCode 等工具。
@@ -571,6 +577,8 @@ pnpm guard && pnpm --filter @open-design/plugin-runtime typecheck
 ## 社区
 
 每个渠道背后都是真实的人。
+
+Nimi 适配版请[向 Nimi 反馈](https://github.com/nimiplatform/open-design/issues)。以下渠道供原版使用。
 
 - 💬 **Discord**——日常聊天、插件分享、提问 → [**discord.gg/mHAjSMV6gz**](https://discord.gg/mHAjSMV6gz)
 - 🐦 **X / Twitter**——发版说明、里程碑、幕后 → [**@OpenDesignHQ**](https://x.com/OpenDesignHQ)
