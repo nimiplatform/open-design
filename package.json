@@ -59,7 +59,7 @@
     "@tailwindcss/vite": "4.3.5",
     "tailwindcss": "4.3.5",
     "esbuild": "0.28.2",
-    "@nimiplatform/app-tools": "^0.18.1",
+    "@nimiplatform/app-tools": "^0.18.4",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@electron/packager": "20.3.0",
     "pngjs": "7.0.0"

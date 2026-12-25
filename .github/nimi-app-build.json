@@ -1,0 +1,4 @@
+{
+  "repository": "nimiplatform/open-design",
+  "macos_workflow": "nimiplatform/nimi/.github/workflows/nimi-app-macos-build.yml@a6c463d1d64a6dd19e4b34ab2f7f8806b5f63106"
+}
