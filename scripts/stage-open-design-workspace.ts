@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { access, copyFile, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, readdir, rm, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { copyBundledResourceTrees } from '../tools/pack/src/resources/index.ts';
@@ -42,6 +42,15 @@ export async function stageOpenDesignWorkspace(staging: string, root: string) {
   await copyFile(path.join(root, 'licenses', 'node-24.24.0.txt'), path.join(workspace, 'bin', 'NODE-LICENSE'));
   await copyFile(path.join(root, 'LICENSE'), path.join(workspace, 'LICENSE'));
   await copyBundledResourceTrees({ workspaceRoot: root, resourceRoot: path.join(workspace, 'content') });
+  // On POSIX, pnpm deploy links package CLIs into node_modules/**/.bin; the
+  // packaged daemon imports packages directly and never runs .bin shims.
+  const binDirs: string[] = [];
+  for (const entry of await readdir(path.join(daemon, 'node_modules'), { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name === '.bin') {
+      binDirs.push(path.join(entry.parentPath, entry.name));
+    }
+  }
+  await Promise.all(binDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   // Junctions in an extracted Windows package can still refer to the author's
   // pnpm store or a staging path. Refuse to distribute such a payload.
   for (const entry of await readdir(daemon, { recursive: true, withFileTypes: true })) {

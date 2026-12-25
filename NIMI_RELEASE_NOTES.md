@@ -1,3 +1,7 @@
+# OpenDesign 0.27.8 for Nimi
+
+- Remove pnpm-generated `node_modules/.bin` symlinks during macOS daemon staging so production packaging completes cleanly on Apple Silicon.
+
 # OpenDesign 0.27.7 for Nimi
 
 - The design workspace checks the current account when the Web page opens or reconnects.
